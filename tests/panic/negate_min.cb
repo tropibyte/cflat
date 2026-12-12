@@ -1,0 +1,5 @@
+// expect-panic: does not fit in i32
+fn main() {
+    let x: i32 = -2147483648;
+    println("{}", -x);
+}

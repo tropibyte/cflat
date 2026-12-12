@@ -1,0 +1,2 @@
+// expect-error: a `do` block ends with `while condition;` or `until condition;`
+fn main() { do { } }

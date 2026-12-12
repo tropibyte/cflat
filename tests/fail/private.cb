@@ -1,0 +1,3 @@
+// expect-error: `helper` is private to module `helpers`
+import helpers;
+fn main() { println("{}", helpers.helper()); }

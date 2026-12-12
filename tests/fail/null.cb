@@ -1,0 +1,2 @@
+// expect-error: unknown name `NULL`
+fn main() { let p = NULL; }

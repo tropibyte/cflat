@@ -1,0 +1,2 @@
+// expect-error: this looks like a C declaration
+fn main() { int x = 5; }

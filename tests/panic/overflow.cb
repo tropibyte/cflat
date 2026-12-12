@@ -1,0 +1,6 @@
+// expect-panic: integer overflow: 2147483647 + 1 does not fit in i32
+fn main() {
+    var x: i32 = 2147483647;
+    x += 1;
+    println("C: undefined behavior. C♭: never gets here ({})", x);
+}

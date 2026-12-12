@@ -1,0 +1,4 @@
+// expect-error: `try` hands the error to the caller
+enum E { Bad }
+fn risky() -> i32 ! E { return err E.Bad; }
+fn main() { let x = try risky(); }

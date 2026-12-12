@@ -1,0 +1,2 @@
+Rect{x: 0, y: 0, w: 10, h: 10} and Rect{x: 5, y: 5, w: 10, h: 10} overlap in Rect{x: 5, y: 5, w: 5, h: 5} (area 25)
+contains (7, 7)? true

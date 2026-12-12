@@ -1,0 +1,5 @@
+// expect-panic: bad config: port 0 for "web"
+fn main() {
+    let port = 0;
+    if port == 0 { panic("bad config: port {} for \"{}\"", port, "web"); }
+}

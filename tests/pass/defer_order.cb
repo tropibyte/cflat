@@ -1,0 +1,8 @@
+// defer_order.cb: SPEC D-2: the return value is computed first, then defers run, last in first out.
+fn g() -> i32 { println("g"); return 1; }
+fn f() -> i32 {
+    defer println("first deferred, runs last");
+    defer println("second deferred, runs first");
+    return g();
+}
+fn main() { println("{}", f()); }

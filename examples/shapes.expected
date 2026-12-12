@@ -1,0 +1,5 @@
+0: Shape.Circle(1.0) has 0 sides and area 3.142
+1: Shape.Rect(3.0, 4.0) has 4 sides and area 12.000
+2: Shape.Tri(3.0, 4.0, 5.0) has 3 sides and area 6.000
+3: Shape.Point has 0 sides and area 0.000
+total area: 21.142

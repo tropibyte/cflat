@@ -1,0 +1,5 @@
+// expect-error: a condition must be a bool, found i32
+fn main() {
+    let n: i32 = 3;
+    if n { println("C would allow this"); }
+}

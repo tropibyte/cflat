@@ -1,0 +1,5 @@
+// expect-panic: 3e+09 does not fit in i32
+fn main() {
+    let big = 3.0e9;
+    println("{}", big as i32);
+}

@@ -1,0 +1,2 @@
+// expect-error: 2 placeholder(s) but 1 value(s)
+fn main() { println("{} and {}", 1); }

@@ -1,0 +1,6 @@
+squares: [0, 1, 4, 9, 16, 25, 36, 49, 64, 81]
+sum of the first five: 30
+middle reversed: [0, 1, 49, 36, 25, 16, 9, 4, 64, 81]
+grid[0] = [100, 1, 2, 3], copy[0] = [0, 1, 2, 3]
+"flat" has 4 bytes and starts with 'f'
+(freeing 10 slots)

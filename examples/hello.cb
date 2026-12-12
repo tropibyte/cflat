@@ -1,0 +1,34 @@
+// hello.cb: structs, methods, immutability, checked arithmetic, and C interop.
+extern "math.h" fn sqrt(x: f64) -> f64;     // C functions are one line away
+
+struct Vec2 { x: f64, y: f64 }
+
+fn Vec2.new(x: f64, y: f64) -> Vec2 { return Vec2{ x: x, y: y }; }
+fn Vec2.len(self) -> f64 { return sqrt(self.x * self.x + self.y * self.y); }
+fn Vec2.add(self, o: Vec2) -> Vec2 { return Vec2{ x: self.x + o.x, y: self.y + o.y }; }
+fn Vec2.scale(self: *Vec2, k: f64) { self.x *= k; self.y *= k; }   // `.` reaches through the pointer
+
+// Wrapping arithmetic is opt-in and visible: `*%` wraps, plain `*` would trap.
+fn fnv1a(s: str) -> u32 {
+    var h: u32 = 2166136261;
+    for c in s { h = (h ^ c) *% 16777619; }
+    return h;
+}
+
+fn main() {
+    let a = Vec2.new(3.0, 4.0);
+    var b = a.add(Vec2{ x: 1.0, y: 1.0 });
+    b.scale(2.0);                            // b is a `var`, so a `self: *Vec2` method may change it
+    println("a = {}, |a| = {}", a, a.len());  // structs print themselves
+    println("b = {}", b);
+
+    var total: i64 = 0;
+    for i in 1..11 { total += i * i; }       // i32 widens to i64 implicitly; narrowing never does
+    println("sum of squares 1..10 = {}", total);
+
+    // In C, `flags & MASK == 0` means `flags & (MASK == 0)`. Not here.
+    let flags: u32 = 0x30;
+    if flags & 0x0F == 0 { println("low nibble of {x} is clear", flags); }
+
+    println("fnv1a(\"C-flat\") = {x}", fnv1a("C-flat"));
+}

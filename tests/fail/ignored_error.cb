@@ -1,0 +1,4 @@
+// expect-error: this error is ignored
+enum E { Bad }
+fn risky() -> i32 ! E { return err E.Bad; }
+fn main() { risky(); }

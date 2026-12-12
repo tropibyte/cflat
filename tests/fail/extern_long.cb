@@ -1,0 +1,3 @@
+// expect-error: `long` means i64 in C♭ and can't be used in an `extern` declaration
+extern "stdlib.h" fn labs(x: i64) -> long;
+fn main() { println("{}", labs(-4)); }

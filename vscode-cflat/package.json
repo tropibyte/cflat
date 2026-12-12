@@ -1,0 +1,54 @@
+{
+  "name": "cflat-lang",
+  "displayName": "C♭ (C-flat)",
+  "description": "Syntax highlighting, brackets and compiler-error matching for the C♭ prototype language",
+  "version": "0.1.0",
+  "publisher": "tropibyte",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "cflat",
+        "aliases": [
+          "C♭",
+          "C-flat",
+          "cflat"
+        ],
+        "extensions": [
+          ".cb"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "cflat",
+        "scopeName": "source.cflat",
+        "path": "./syntaxes/cflat.tmLanguage.json"
+      }
+    ],
+    "problemMatchers": [
+      {
+        "name": "cbc",
+        "owner": "cflat",
+        "fileLocation": [
+          "autoDetect",
+          "${workspaceFolder}"
+        ],
+        "pattern": {
+          "regexp": "^(.+?):(\\d+):(\\d+): (error|warning): (.*)$",
+          "file": 1,
+          "line": 2,
+          "column": 3,
+          "severity": 4,
+          "message": 5
+        }
+      }
+    ]
+  }
+}

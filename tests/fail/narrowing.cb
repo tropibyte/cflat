@@ -1,0 +1,5 @@
+// expect-error: cannot implicitly convert u32 to u8
+fn main() {
+    let big: u32 = 300;
+    let small: u8 = big;
+}

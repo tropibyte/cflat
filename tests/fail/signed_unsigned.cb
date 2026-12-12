@@ -1,0 +1,6 @@
+// expect-error: `<` mixes i32 and u32
+fn main() {
+    let a: i32 = -1;
+    let b: u32 = 1;
+    if a < b { println("C says false here"); }
+}

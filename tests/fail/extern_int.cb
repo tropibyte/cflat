@@ -1,0 +1,3 @@
+// expect-error: `int` means i64 in C♭ and can't be used in an `extern` declaration
+extern "stdlib.h" fn abs(x: int) -> int;
+fn main() { println("{}", abs(-4)); }

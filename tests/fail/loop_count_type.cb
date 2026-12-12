@@ -1,0 +1,2 @@
+// expect-error: `loop` needs an integer count, found f64
+fn main() { loop 2.5 { } }

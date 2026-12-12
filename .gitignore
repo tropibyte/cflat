@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.exe
+*.o
+*.vsix
+node_modules/
+/hello
+/shapes
+/errors
+/memory
+/interop
+/main

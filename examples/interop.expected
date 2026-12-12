@@ -1,0 +1,3 @@
+hello from C's own puts
+strlen says 23 bytes
+abs(-42) = 42

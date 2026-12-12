@@ -1,0 +1,6 @@
+// expect-panic: integer overflow: 0 - 1 does not fit in usize
+fn main() {
+    let empty = "";
+    let last = empty.len - 1;      // the classic size_t wraparound bug
+    println("{}", last);
+}

@@ -1,0 +1,39 @@
+// shapes.cb: tagged enums and exhaustive match.
+extern "math.h" fn sqrt(x: f64) -> f64;
+
+enum Shape {
+    Circle(r: f64),
+    Rect(w: f64, h: f64),
+    Tri(a: f64, b: f64, c: f64),
+    Point,
+}
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Circle(r) => return 3.141592653589793 * r * r;
+        Rect(w, h) => return w * h;
+        Tri(a, b, c) => {
+            let p = (a + b + c) / 2.0;                        // Heron's formula
+            return sqrt(p * (p - a) * (p - b) * (p - c));
+        }
+        Point => return 0.0;
+    }
+}   // no "missing return" here: the match is exhaustive and every arm returns
+
+fn sides(s: Shape) -> i32 {
+    match s {
+        Rect => return 4;                  // payload ignored
+        Tri => return 3;
+        _ => return 0;
+    }
+}
+
+fn main() {
+    let shapes = [Shape.Circle(1.0), Shape.Rect(3.0, 4.0), Shape.Tri(3.0, 4.0, 5.0), Shape.Point];
+    var total = 0.0;
+    for i, s in shapes {
+        println("{}: {} has {} sides and area {.3}", i, s, sides(s), area(s));
+        total += area(s);
+    }
+    println("total area: {.3}", total);
+}

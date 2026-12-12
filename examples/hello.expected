@@ -1,0 +1,5 @@
+a = Vec2{x: 3.0, y: 4.0}, |a| = 5.0
+b = Vec2{x: 8.0, y: 10.0}
+sum of squares 1..10 = 385
+low nibble of 30 is clear
+fnv1a("C-flat") = a2be73b2

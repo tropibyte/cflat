@@ -1,0 +1,2 @@
+// expect-error: integer literal 256 doesn't fit in u8
+fn main() { let x: u8 = 256; }

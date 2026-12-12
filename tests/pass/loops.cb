@@ -1,0 +1,53 @@
+// loops.cb: SPEC S-11 (`loop`) and S-12 (`do ... while`, `do ... until`).
+fn first_power_above(limit: i32) -> i32 {
+    var p = 1;
+    loop {                       // no count: runs until break or return
+        if p > limit { return p; }
+        p *= 2;
+    }
+}                                // no "missing return": a bare loop with no break never falls out
+
+fn count_calls(n: *i32) -> i32 { *n += 1; return 3; }
+
+fn main() {
+    println("{}", first_power_above(100));
+
+    loop 3 { print("hi "); }
+    println("");
+
+    var calls = 0;
+    loop count_calls(&calls) as i { print("{} ", i); }      // the count is evaluated once
+    println("(count evaluated {} time)", calls);
+
+    let n: u8 = 4;
+    var total: u32 = 0;
+    loop n as i { total += i; }                              // i has the count's type, u8
+    loop (n as u32) as j { total += j; }                     // a cast in the count needs parentheses
+    println("{}", total);
+
+    let zero_times = 0;
+    let negative = -5;
+    loop zero_times { println("never"); }
+    loop negative { println("never"); }
+
+    var k = 10;
+    do {                                                     // the body runs before the first test
+        k += 1;
+    } while k < 5;
+    println("{}", k);
+
+    var m = 0;
+    do {
+        m += 1;
+        if m == 2 { continue; }                              // continue goes to the test
+        defer print("[{}] ", m);
+        if m == 4 { break; }
+    } while m < 10;
+    println("");
+
+    var tries = 0;
+    do {                                                     // stops when the condition becomes true
+        tries += 1;
+    } until tries * tries > 50;
+    println("{}", tries);
+}

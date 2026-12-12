@@ -1,0 +1,2 @@
+// expect-error: expected an expression
+fn main() { /* block comments /* do not */ nest */ }

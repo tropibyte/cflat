@@ -1,0 +1,9 @@
+// expect-error: isn't exhaustive: missing Blue
+enum Color { Red, Green, Blue }
+fn name(c: Color) -> str {
+    match c {
+        Red => return "red";
+        Green => return "green";
+    }
+}
+fn main() { println("{}", name(Color.Red)); }

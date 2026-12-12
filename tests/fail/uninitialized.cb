@@ -1,0 +1,4 @@
+// expect-error: `x` needs an initial value
+fn main() {
+    var x: i32;
+}

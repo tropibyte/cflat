@@ -1,0 +1,6 @@
+port = 8080
+"42" -> 42
+"" -> ParseError.Empty
+"12x" -> ParseError.BadDigit(2)
+"99999999999" -> ParseError.TooBig
+sum = 6

@@ -1,0 +1,25 @@
+// int_alias.cb: SPEC T-11: `int` and `long` are other names for i64.
+struct Account { id: int, balance: long }
+
+fn add(a: int, b: long) -> int { return a + b; }       // one type, three spellings
+
+fn main() {
+    let big: int = 5000000000;                           // does not fit in 32 bits
+    let n: long = add(big, 1);
+    let same: i64 = n;                                   // no conversion: it is the same type
+    println("{} {}", n, same);
+    println("{} {}", sizeof(int), sizeof(long));
+
+    let acct = Account{ id: 7, balance: big * 2 };
+    println("{}", acct);
+
+    let small: i32 = 12;
+    let widened: int = small;                            // i32 widens to int, as to i64
+    let back = widened as i32;                           // narrowing still needs `as`
+    println("{} {}", widened, back);
+
+    let nums = alloc(long, 3);
+    defer free(nums);
+    nums[2] = 9223372036854775807;                       // the largest int
+    println("{}", nums);
+}

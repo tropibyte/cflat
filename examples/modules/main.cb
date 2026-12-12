@@ -1,0 +1,10 @@
+// main.cb: `import geom;` loads geom.cb from the same folder.
+import geom;
+
+fn main() {
+    let a = geom.Rect{ x: 0, y: 0, w: 10, h: 10 };
+    let b = geom.Rect{ x: 5, y: 5, w: 10, h: 10 };
+    let c = a.intersect(b);
+    println("{} and {} overlap in {} (area {})", a, b, c, c.area());
+    println("contains (7, 7)? {}", c.contains(7, 7));
+}

@@ -1,0 +1,29 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "C♭: run current file",
+      "type": "shell",
+      "command": "python",
+      "args": ["${workspaceFolder}/cbc.py", "run", "${file}"],
+      "windows": { "args": ["${workspaceFolder}/cbc.py", "run", "${file}", "--cc", "clang"] },
+      "problemMatcher": "$cbc",
+      "group": { "kind": "build", "isDefault": true }
+    },
+    {
+      "label": "C♭: show generated C",
+      "type": "shell",
+      "command": "python",
+      "args": ["${workspaceFolder}/cbc.py", "c", "${file}"],
+      "problemMatcher": "$cbc"
+    },
+    {
+      "label": "C♭: run all tests",
+      "type": "shell",
+      "command": "python",
+      "args": ["${workspaceFolder}/tests/run_tests.py"],
+      "windows": { "args": ["${workspaceFolder}/tests/run_tests.py", "--cc", "clang"] },
+      "problemMatcher": []
+    }
+  ]
+}

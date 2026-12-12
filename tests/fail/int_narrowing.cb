@@ -1,0 +1,5 @@
+// expect-error: cannot implicitly convert i64 to i32
+fn main() {
+    let wide: int = 7;
+    let narrow: i32 = wide;
+}

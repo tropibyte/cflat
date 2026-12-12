@@ -1,0 +1,5 @@
+// expect-error: can't assign to `x`; it's immutable
+fn main() {
+    let x = 1;
+    x = 2;
+}

@@ -1,0 +1,2 @@
+// expect-error: comparisons don't chain
+fn main() { let ok = 1 < 2 < 3; }

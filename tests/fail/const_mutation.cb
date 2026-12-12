@@ -1,0 +1,7 @@
+// expect-error: may change it, but this value is immutable
+struct Counter { n: i32 }
+fn Counter.bump(self: *Counter) { self.n += 1; }
+fn main() {
+    let c = Counter{ n: 0 };
+    c.bump();
+}

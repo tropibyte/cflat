@@ -1,0 +1,2 @@
+// expect-error: `switch` isn't part of C♭
+fn main() { let x = 1; switch (x) { } }

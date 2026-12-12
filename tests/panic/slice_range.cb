@@ -1,0 +1,5 @@
+// expect-panic: slice [2..9] is out of bounds for length 4
+fn main() {
+    let s = "flat";
+    println("{}", s[2..9]);
+}

@@ -1,0 +1,40 @@
+// semantics.cb: spot checks for rules in SPEC.md (literals, division, casts, globals, defer order, import cycles).
+import semantics_helper;
+pub fn twice(x: i32) -> i32 { return x * 2; }
+enum E { Bad }
+fn risky() -> i32 ! E { return err E.Bad; }
+const LIMIT = 10;
+const NAME: str = "cb";
+var counter: i32 = 0;
+struct P { x: i32, y: i32 }
+const ORIGIN: P = P{ x: 0, y: 0 };
+fn noval() -> !E { }
+fn main() {
+    const k = 5;
+    let _ = risky();
+    let f = 1e3;
+    let big = 3000000000;
+    let huge = 10000000000000000000;
+    let c = 'A';
+    var x: i32 = -7;
+    println("{} {} {} {} {} {}", k, f, big, huge, c, semantics_helper.thrice(2));
+    println("{} {} {} {}", x / 2, x % 2, 7 % -2, x >> 1);
+    let u: u8 = 200;
+    println("{} {} {}", (u as i32 + 100) as u8, 300 as u8, -1 as u32);
+    counter += LIMIT;
+    println("{} {} {} {}", counter, NAME, ORIGIN, noval());
+    var p = P{ x: 1, y: 2 };
+    let q = &p;
+    q.x = 9;
+    let r = risky();
+    println("{} {} {} {}", p, r, 1.5 as f32, 0.1 + 0.2);
+    let s = "héllo";
+    println("{} {} {}", s.len, s[1..3].len, true && !false);
+    {
+        defer println("inner defer");
+        let x = 3;
+        println("shadow {}", x);
+    }
+    for i in 0..3 { defer print("d{} ", i); if i == 1 { continue; } print("b{} ", i); }
+    println("");
+}

@@ -1,0 +1,6 @@
+// expect-error: no pointer indexing or pointer arithmetic
+fn main() {
+    var a = 5;
+    let p = &a;
+    let q = p[1];
+}

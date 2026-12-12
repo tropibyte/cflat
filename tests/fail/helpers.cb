@@ -1,0 +1,2 @@
+// (imported by private.cb; not a test by itself)
+fn helper() -> i32 { return 1; }

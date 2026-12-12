@@ -1,0 +1,4 @@
+g
+second deferred, runs first
+first deferred, runs last
+1

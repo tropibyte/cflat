@@ -1,0 +1,12 @@
+// interop.cb: calling C. `extern "header.h"` includes the header and calls the
+// function directly: no bindings generator, no wrapper layer.
+extern "stdio.h" fn puts(s: *u8) -> i32;
+extern "string.h" fn strlen(s: *u8) -> usize;
+extern "stdlib.h" fn abs(x: i32) -> i32;
+
+fn main() {
+    let greeting = c"hello from C's own puts";   // c"..." is a NUL-terminated *u8 for C
+    puts(greeting);
+    println("strlen says {} bytes", strlen(greeting));
+    println("abs(-42) = {}", abs(-42));
+}

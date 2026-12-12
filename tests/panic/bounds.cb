@@ -1,0 +1,7 @@
+// expect-panic: index 10 is out of bounds for length 10
+fn main() {
+    let buf = alloc(u8, 10);
+    defer free(buf);
+    var i: usize = 0;
+    while true { buf[i] = 1; i += 1; }
+}

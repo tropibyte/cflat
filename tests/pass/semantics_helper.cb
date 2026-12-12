@@ -1,0 +1,3 @@
+// (imported by semantics.cb, and imports it back: import cycles are allowed)
+import semantics;
+pub fn thrice(x: i32) -> i32 { return semantics.twice(x) + x; }

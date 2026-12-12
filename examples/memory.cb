@@ -1,0 +1,47 @@
+// memory.cb: slices instead of pointer arithmetic, defer instead of goto-cleanup,
+// arrays that are values, and allocation that is always zeroed.
+fn fill_squares(out: []u64) {
+    for i in 0..out.len { out[i] = (i * i) as u64; }
+}
+
+fn sum(xs: []u64) -> u64 {
+    var s: u64 = 0;
+    for x in xs { s += x; }
+    return s;
+}
+
+fn reverse(xs: []u64) {
+    if xs.len < 2 { return; }
+    var i: usize = 0;
+    var j = xs.len - 1;
+    while i < j {
+        let t = xs[i];
+        xs[i] = xs[j];
+        xs[j] = t;
+        i += 1;
+        j -= 1;
+    }
+}
+
+fn main() {
+    let buf = alloc(u64, 10);
+    defer free(buf);                               // runs on every way out of main
+    defer println("(freeing {} slots)", buf.len);  // defers run last-in, first-out
+
+    fill_squares(buf);
+    println("squares: {}", buf);
+    println("sum of the first five: {}", sum(buf[..5]));
+    reverse(buf[2..8]);                            // a slice is a view, not a copy
+    println("middle reversed: {}", buf);
+
+    var grid: [3][4]i32 = zero;                    // nothing is ever uninitialized
+    for r in 0..3 {
+        for c in 0..4 { grid[r][c] = r * 4 + c; }
+    }
+    let copy = grid;                               // arrays are values: this copies
+    grid[0][0] = 100;
+    println("grid[0] = {}, copy[0] = {}", grid[0], copy[0]);
+
+    let word = "flat";
+    println("\"{}\" has {} bytes and starts with '{c}'", word, word.len, word[0]);
+}

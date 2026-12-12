@@ -1,0 +1,6 @@
+// expect-panic: shift by 32 is too far for u32
+fn main() {
+    let x: u32 = 1;
+    let n: u32 = 32;
+    println("{}", x << n);
+}
