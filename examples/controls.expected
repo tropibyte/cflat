@@ -1,0 +1,15 @@
+card:
+  Welcome
+  [Add] 0
+  [Start] 0
+title is a label: false
+Add is a button: true
+Start is hidden
+Start is a button: true
+card:
+  Welcome
+  [Add] 1
+Start is a hidden button
+(title is gone)
+(Add is gone)
+(Start is gone)

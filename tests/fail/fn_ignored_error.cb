@@ -1,0 +1,4 @@
+// expect-error: this error is ignored: the call returns !E
+enum E { Bad }
+fn risky() -> !E { return err E.Bad; }
+fn main() { let f = risky; f(); }

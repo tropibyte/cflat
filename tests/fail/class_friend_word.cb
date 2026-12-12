@@ -1,0 +1,4 @@
+// expect-error: `friend` takes just a name, without `class`
+class C { friend class D; }
+class D { }
+fn main() { }

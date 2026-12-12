@@ -1,7 +1,7 @@
 // hello_win32.cb: Windows only. Win32 is just C, so C♭ calls it directly.
 //   python cbc.py run examples\windows\hello_win32.cb --cc clang
 // w"..." is a UTF-16 string, which is what every ...W function in Win32 takes.
-extern "windows.h" fn MessageBoxW(owner: *void, text: *u16, caption: *u16, flags: u32) -> i32;
+extern "windows.h" fn MessageBoxW(owner: ?*void, text: *u16, caption: *u16, flags: u32) -> i32;
 extern "windows.h" fn GetTickCount64() -> u64;
 extern "windows.h" fn GetCurrentProcessId() -> u32;
 
@@ -12,7 +12,7 @@ const IDYES = 6;
 fn main() -> i32 {
     println("process {} on a machine that has been up {} minutes",
             GetCurrentProcessId(), GetTickCount64() / 60000);
-    let answer = MessageBoxW(0 as *void, w"Hello from C♭. Unicode works: é, ✓, 漢字", w"C♭ on Win32",
+    let answer = MessageBoxW(nullptr, w"Hello from C♭. Unicode works: é, ✓, 漢字", w"C♭ on Win32",
                              MB_YESNO | MB_ICONQUESTION);
     match answer {
         6 => println("you clicked Yes");

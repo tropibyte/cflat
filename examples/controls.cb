@@ -1,0 +1,67 @@
+// One parent: a Button is a Control, with all that a Control has, and draws itself in its own way.
+
+class Control {
+public:
+    name: str,
+    immutable visible: bool = true,
+
+    virtual fn draw(self);                          // no body: every kind of control has to have its own
+    virtual fn click(self) -> bool { return false; }    // did it do something?
+
+    fn hide(self) {
+        self.visible = false;
+        println("{} is hidden", self.name);
+    }
+    ~Control() { println("({} is gone)", self.name); }
+}
+
+class Label : Control {
+public:
+    text: str,
+    override fn draw(self) { println("  {}", self.text); }
+}
+
+class Button : Control {
+    clicks: i32 = 0,
+public:
+    override fn draw(self) { println("  [{}] {}", self.name, self.clicks); }
+    override fn click(self) -> bool {
+        self.clicks += 1;
+        return true;
+    }
+}
+
+class OnceButton : Button {                         // and this is a Button, so it is a Control too
+    override fn click(self) -> bool {
+        let did = Button.click(self);               // what its parent does, and then some
+        self.hide();
+        return did;
+    }
+}
+
+fn draw_all(parts: []Control) {
+    println("card:");
+    for part in parts {
+        if part.visible { part.draw(); }            // the object knows which draw() it has
+    }
+}
+
+fn what(part: Control) -> str {
+    match part {
+        Button(b) => { if b.visible { return "a button"; } return "a hidden button"; }
+        Label => { return "a label"; }
+        _ => { return "something else"; }
+    }
+}
+
+fn main() {
+    var card: [3]Control = [
+        new Label{name: "title", text: "Welcome"},
+        new Button{name: "Add"},
+        new OnceButton{name: "Start"},
+    ];
+    draw_all(card[..]);
+    for part in card { println("{} is {}: {}", part.name, what(part), part.click()); }
+    draw_all(card[..]);
+    println("{} is {}", card[2].name, what(card[2]));
+}

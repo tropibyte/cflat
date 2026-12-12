@@ -1,0 +1,5 @@
+// expect-error: `==` can't combine A and B
+class A { }
+class B { }
+fn f(a: A, b: B) -> bool { return a == b; }
+fn main() { }

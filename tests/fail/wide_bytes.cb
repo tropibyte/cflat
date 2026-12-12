@@ -1,0 +1,2 @@
+// expect-error: isn't valid UTF-8, so it has no UTF-16 form
+fn main() { let p = w"\xe9"; }

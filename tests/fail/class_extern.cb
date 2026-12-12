@@ -1,0 +1,13 @@
+// expect-error: a C function can't work with a Account
+class Account {
+    balance: i64 = 0,
+public:
+    const id: i32,
+    immutable owner: str = "nobody",
+    note: str = "",
+    fn put(self, n: i64) { self.balance += n; }
+    protected fn inside(self) {}
+    private fn deep(self) {}
+}
+extern fn take(a: Account);
+fn main() { }

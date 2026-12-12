@@ -1,0 +1,4 @@
+// expect-error: a `Child` can't be made here: `key` is private in `Base` and has no default
+class Base { key: i32 }
+class Child : Base { public fn make() -> Child { return new Child{}; } }
+fn main() { }

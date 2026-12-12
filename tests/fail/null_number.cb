@@ -1,0 +1,4 @@
+// expect-error: only a pointer, a function or an object can be nullptr, not a i32
+struct Node { value: i32, next: ?*Node }
+fn f(n: ?i32) { }
+fn main() { }

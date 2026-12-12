@@ -1,0 +1,7 @@
+// expect-panic: null_cast.cb:6: null pointer
+struct Node { value: i32 }
+fn find() -> ?*Node { return nullptr; }
+fn say(n: i32) -> i32 { println("argument"); return n; }
+fn main() {
+    println("{} {}", (find() as *Node).value, say(1));      // `as` promises that it is there
+}

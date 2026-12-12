@@ -1,0 +1,3 @@
+// expect-error: a destructor is always virtual
+class A { virtual ~A() { } }
+fn main() { }

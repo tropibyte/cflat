@@ -1,0 +1,3 @@
+// expect-error: this produces no value, so it can't be an array element
+fn f() { }
+fn main() { let x = [f()]; }

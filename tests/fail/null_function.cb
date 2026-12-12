@@ -1,0 +1,4 @@
+// expect-error: this ?fn(i32) may be nullptr
+struct Node { value: i32, next: ?*Node }
+struct Button { action: ?fn(i32) }
+fn main() { let b = Button{ action: nullptr }; b.action(1); }

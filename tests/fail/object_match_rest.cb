@@ -1,0 +1,15 @@
+// expect-error: a match on Control needs a `_ =>` arm
+class Control {
+    secret: i32 = 0,
+    protected state: i32 = 0,
+public:
+    name: str,
+    immutable width: i32 = 10,
+    virtual fn draw(self) { println("{}", self.name); }
+    virtual fn area(self, scale: i32) -> i32;
+    fn hide(self) { self.state = 1; }
+    private fn inside(self) { }
+}
+class Button : Control { public: override fn area(self, scale: i32) -> i32 { return scale; } }
+fn f(c: Control) { match c { Button(b) => { b.hide(); } } }
+fn main() { }

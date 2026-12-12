@@ -1,0 +1,3 @@
+// expect-error: only a `virtual` function can be without a body
+class A { fn f(self); }
+fn main() { }

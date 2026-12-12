@@ -1,0 +1,4 @@
+// expect-error: C♭ has one kind of parent
+class A { }
+class B : public A { }
+fn main() { }

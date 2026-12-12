@@ -1,0 +1,4 @@
+// expect-error: division by zero in a constant
+const Z: i32 = 0;
+const B: i32 = 1 / Z;
+fn main() { println("{}", B); }

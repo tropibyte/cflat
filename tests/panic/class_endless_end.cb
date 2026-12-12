@@ -1,0 +1,3 @@
+// expect-panic: stack overflow
+class Again { ~Again() { let a = new Again{}; } }
+fn main() { let a = new Again{}; }

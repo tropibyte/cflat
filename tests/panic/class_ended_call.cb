@@ -1,0 +1,8 @@
+// expect-panic: this Door has ended
+class Door { n: i32 = 0, public fn knock(self) { self.n += 1; } }
+fn main() {
+    let a = new Door{};
+    a.knock();
+    free(a);
+    a.knock();
+}

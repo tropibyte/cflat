@@ -1,0 +1,19 @@
+51 3 0
+20 -1
+30 19
+true false true
+true false
+60 30
+1
+nullptr
+20
+20 30 done
+30
+25 -1
+Button{label: "b", action: nullptr} Button{label: "c", action: fn}
+1 true
+[nullptr, nullptr]
+20
+true
+51
+20

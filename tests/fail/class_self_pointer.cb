@@ -1,0 +1,3 @@
+// expect-error: `self` of a class is just `self`
+class B { fn f(self: *B) { } }
+fn main() { }

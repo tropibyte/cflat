@@ -1,0 +1,30 @@
+// constants.cb: SPEC G-3: what a global's initial value may be built from.
+enum Shape { Circle(r: f64), Point }
+enum Level { Low, Mid, High }
+struct Config { name: str, level: Level, limit: u8 }
+
+const DEBUG: bool = true;
+const QUIET: bool = !DEBUG || "a" == "b";
+const BASE: u8 = 250;
+const NEAR_TOP: u8 = BASE + 5;
+const WRAPPED: u8 = BASE +% 10;
+const MASK: u32 = ~(0xFF as u32) | 1 << 3;
+const HALF: f64 = 0.5;
+const QUARTER: f64 = HALF * HALF;
+const WHOLE: i32 = (QUARTER * 10.0) as i32;
+const NAME: str = "flat";
+const NAME_LEN: usize = NAME.len;
+const TOP: i32 = Level.High as i32;
+const SAME: bool = Level.Low == Level.High;
+const UNIT: Shape = Shape.Circle(1.0);
+const DEFAULT: Config = Config{ name: NAME, level: Level.Mid, limit: NEAR_TOP };
+const LIMIT: u8 = DEFAULT.limit - 5;
+const EMPTY: Config = zero;
+const EMPTY_LEN: usize = EMPTY.name.len;
+const LOWEST: i32 = -2147483648;
+
+fn main() {
+    println("{} {} {} {} {x}", DEBUG, QUIET, NEAR_TOP, WRAPPED, MASK);
+    println("{} {} {} {} {} {}", HALF, QUARTER, WHOLE, NAME_LEN, TOP, SAME);
+    println("{} {} {} {} {} {}", UNIT, DEFAULT, LIMIT, EMPTY, EMPTY_LEN, LOWEST);
+}

@@ -1,0 +1,2 @@
+// expect-error: can't assign to this
+fn main() { var x: i32 = 1; (x as i32) = 5; }

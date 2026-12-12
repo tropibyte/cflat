@@ -1,0 +1,3 @@
+// expect-error: a destructor has the name of its class: `~A()`
+class A { ~B() { } }
+fn main() { }

@@ -1,0 +1,5 @@
+// expect-error: `f` can reach its end without returning a i32
+fn f(c: bool) -> i32 {
+    do { if c { continue; } return 1; } while false;      // `continue` goes to the test, which ends the loop
+}
+fn main() { println("{}", f(true)); }

@@ -1,0 +1,52 @@
+// Objects that hold others, and objects that go while something still works with them.
+class Log {
+public:
+    name: str,
+    ~Log() { println("end {}", self.name); }
+}
+class Inner { public: a: Log, b: ?Inner = nullptr, ~Inner() { println("inner {}", self.a.name); } }
+class Big {
+public:
+    xs: [3]Log,
+    more: []?Log,
+    inner: Inner,
+    fn new2(tag: str) -> Big {
+        return new Big{xs: [log("x0"), log("x1"), log("x2")], more: alloc(?Log, 2), inner: new Inner{a: log(tag)}};
+    }
+    fn swap(self) { let t = self.xs[0]; self.xs[0] = self.xs[2]; self.xs[2] = t; }
+    fn loop_free(self) -> i32 {
+        var n = 0;
+        for x in self.xs { n += 1; if n == 2 { free(self); } println("in loop {}", x.name); }
+        return n as i32;
+    }
+    ~Big() { println("big ends, first is {}", self.xs[0].name); free(self.more); }
+}
+fn log(s: str) -> Log { return new Log{name: s}; }
+var g: ?Big = nullptr;
+var keep: ?Log = nullptr;
+fn clear() -> i32 { g = nullptr; return 1; }
+fn name_of(l: Log, n: i32) -> str { return l.name; }
+class Phoenix { public: id: i32, ~Phoenix() { println("phoenix {}", self.id); back = self; } }
+var back: ?Phoenix = nullptr;
+class Ring { public: other: ?Ring = nullptr, id: i32, ~Ring() { println("ring {}", self.id); } }
+class L { public: next: ?L }
+fn deep(n: i32) -> ?L { var h: ?L = nullptr; for i in 0..n { h = new L{next: h}; } return h; }
+
+fn main() {
+    { var b = Big.new2("deep"); b.swap(); b.more[1] = log("m1"); println("{}", b.loop_free()); println("{}", b == nullptr); }
+    println("global cleared while used");
+    g = Big.new2("g");
+    { let h = g; if h != nullptr { println("{}", name_of(h.inner.a, clear())); } }
+    println("place goes while the value is worked out");
+    g = Big.new2("h");
+    { let h = g; if h != nullptr { h.xs[clear()] = log("new"); } }
+    println("phoenix");
+    { let p = new Phoenix{id: 7}; }
+    println("back {}", back == nullptr);
+    println("ring");
+    { let a = new Ring{id: 1}; let b = new Ring{id: 2, other: a}; a.other = b; free(a); println("b alive {}", b != nullptr); println("{}", b.other == nullptr); }
+    println("deep");
+    { let d = deep(200000); }
+    println("done");
+    keep = log("global");
+}

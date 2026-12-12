@@ -1,0 +1,4 @@
+// expect-error: `zero` would make a *Node that is nullptr
+struct Node { value: i32, next: ?*Node }
+struct Tree { name: str, left: *Node }
+fn main() { let t: Tree = zero; }

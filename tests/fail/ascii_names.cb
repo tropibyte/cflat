@@ -1,0 +1,2 @@
+// expect-error: unexpected character `é`
+fn main() { let é = 1; }

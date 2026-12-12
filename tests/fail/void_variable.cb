@@ -1,0 +1,2 @@
+// expect-error: void has no values
+fn main() { let x: void = zero; }

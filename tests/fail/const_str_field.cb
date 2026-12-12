@@ -1,0 +1,3 @@
+// expect-error: str has no field `size`
+const N: usize = "abc".size;
+fn main() { println("{}", N); }

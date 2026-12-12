@@ -1,0 +1,69 @@
+loops
+  end loop
+  end loop
+  end loop
+try ok
+  end extra
+  got arg
+  end arg
+  end a
+  deferred
+1
+try bad
+  end extra
+  end arg
+  end a
+  deferred
+9
+try mid
+  end extra
+  end second
+  end first
+caught
+struct
+  pa pa2
+  end pa
+  end pb
+  end pa2
+enum
+  has sf
+  end sf
+  end s2
+array
+  each x
+  each y
+  each z
+  end t1
+  end t2
+  end y
+  end x
+  end z
+slice
+  end h0
+  end h2
+method frees itself
+  still me
+  end me
+  true
+  still temp
+  end temp
+chain c
+  end c
+list
+  end l
+  step
+  end l
+  step
+  end l
+  step
+  end l
+  step
+let _
+  end ignored
+  end statement
+Node{name: "printed", next: nullptr}
+  end printed
+true false
+  end other
+end of main
+  end z

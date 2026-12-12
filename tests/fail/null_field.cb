@@ -1,0 +1,7 @@
+// expect-error: this ?*Node may be nullptr
+struct Node { value: i32, next: ?*Node }
+fn f(n: *Node) -> i32 {
+    if n.next != nullptr { return n.next.value; }            // a field can change in between: copy it first
+    return 0;
+}
+fn main() { }

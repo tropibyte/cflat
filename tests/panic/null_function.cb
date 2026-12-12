@@ -1,0 +1,6 @@
+// expect-panic: null_function.cb:5: null function
+fn say(n: i32) -> i32 { println("argument"); return n; }
+fn main() {
+    let f: ?fn(i32) = nullptr;
+    (f as fn(i32))(say(1));
+}

@@ -1,0 +1,3 @@
+// expect-error: a field can't be void
+enum E { A(x: void) }
+fn main() { }

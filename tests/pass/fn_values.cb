@@ -1,0 +1,69 @@
+// fn_values.cb: SPEC T-12, F-5: functions in variables, fields, tables and parameters.
+extern "math.h" fn sqrt(x: f64) -> f64;
+struct Button { label: str, action: fn(i32) -> i32, count: i32 }
+enum Bad { Odd(n: i32) }
+enum Step { Do(f: fn(i32) -> i32), Stop }
+struct Vec2 { x: f64, y: f64 }
+fn Vec2.len(self) -> f64 { return sqrt(self.x * self.x + self.y * self.y); }
+fn Vec2.grow(self: *Vec2, k: f64) { self.x *= k; self.y *= k; }
+fn Vec2.unit() -> Vec2 { return Vec2{ x: 1.0, y: 0.0 }; }
+
+fn twice(x: i32) -> i32 { return x * 2; }
+fn square(x: i32) -> i32 { return x * x; }
+fn half(x: i32) -> i32 ! Bad { if x % 2 != 0 { return err Bad.Odd(x); } return x / 2; }
+fn hello() { println("hello"); }
+fn apply(f: fn(i32) -> i32, x: i32) -> i32 { return f(x); }
+fn each(xs: []i32, f: fn(*i32)) { for i in 0..xs.len { f(&xs[i]); } }
+fn bump(p: *i32) { *p += 1; }
+fn pick(name: str) -> fn(i32) -> i32 { if name == "twice" { return twice; } return square; }
+fn compose(f: fn(i32) -> i32, g: fn(i32) -> i32, x: i32) -> i32 { return g(f(x)); }
+fn say(n: i32) -> i32 { print("{} ", n); return n; }
+fn chosen() -> fn(i32, i32) -> i32 { print("callee "); return add; }
+fn add(a: i32, b: i32) -> i32 { return a + b; }
+fn down(n: i64, next: fn(i64) -> i64) -> i64 { if n == 0 { return 0; } return next(n - 1); }
+fn again(n: i64) -> i64 { return down(n, again); }
+fn deeper(f: fn(fn(i32) -> i32) -> i32) -> i32 { return f(twice); }
+fn at_five(f: fn(i32) -> i32) -> i32 { return f(5); }
+
+const TABLE: [3]fn(i32) -> i32 = [twice, square, say];
+const ROOT: fn(f64) -> f64 = sqrt;
+var handler: fn() = hello;
+
+fn main() {
+    let f = twice;
+    let g: fn(i32) -> i32 = square;
+    println("{} {} {}", f(21), g(9), apply(f, 5));
+    println("{} {}", pick("twice")(7), pick("other")(7));
+    println("{}", compose(twice, square, 3));
+    for i, op in TABLE { println("{}: {}", i, op(4)); }
+    println("{}", TABLE[1](8));
+
+    var b = Button{ label: "go", action: twice, count: 0 };
+    b.count = b.action(3);
+    b.action = square;
+    println("{} {}", b, b.action(b.count));
+    let p = &b;
+    println("{}", p.action(2));
+
+    handler();
+    let nums = alloc(i32, 3);
+    defer free(nums);
+    each(nums, bump);
+    println("{}", nums);
+
+    println("{} {}", f == twice, f != twice || f == g);
+    println("{.2} {.2}", ROOT(2.0), Vec2.len(Vec2{ x: 3.0, y: 4.0 }));
+    var v = Vec2.unit();
+    let len = Vec2.len;
+    let grow = Vec2.grow;
+    grow(&v, 2.5);
+    println("{} {}", len(v), v);
+
+    let h: fn(i32) -> i32 ! Bad = half;
+    println("{} {}", h(8), h(7));
+    println("{}", h(3) catch -1);
+    match Step.Do(square) { Do(s) => println("{}", s(6)); Stop => {} }
+    println("= {}", chosen()(say(1), say(2)));          // the function first, then the arguments
+    println("{} {}", again(50), deeper(at_five));
+    println("{}", sizeof(fn()) == sizeof(*u8));
+}

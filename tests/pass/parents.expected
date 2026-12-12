@@ -1,0 +1,29 @@
+c has area 12.00 (1, seen 1)
+round or square 2.0
+Circle{made: 1, seen: 11, name: "c", scale: 2.0, r: 2.0}
+c has area 48.00 (1, seen 12)
+circle ends
+shape c ends, area 48.00
+rect: r has area 6.00 (1, seen 1)
+r -1.0
+Rect{made: 1, seen: 1, name: "r", scale: 1.0, w: 2.0, h: 3.0, label: nullptr}
+rect: r has area 6.00 (1, seen 2)
+shape r ends, area 6.00
+square: rect: s has area 16.00 (1, seen 1)
+round or square 4.0
+Square{made: 1, seen: 1, name: "s", scale: 1.0, w: 4.0, h: 4.0, label: Circle}
+square: rect: s has area 16.00 (1, seen 2)
+square ends
+shape s ends, area 16.00
+circle ends
+shape inner ends, area 3.00
+nothing
+true true false
+3.0
+1.0
+[Circle, Rect]
+3.0 0
+circle ends
+shape one ends, area 3.00
+true nothing
+shape two ends, area 1.00

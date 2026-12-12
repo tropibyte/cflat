@@ -1,0 +1,4 @@
+// expect-error: a *Node is never nullptr
+struct Node { value: i32, next: ?*Node }
+fn use(p: *Node) -> i32 { if p == nullptr { return 0; } return p.value; }
+fn main() { }

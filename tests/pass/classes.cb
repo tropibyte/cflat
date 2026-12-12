@@ -1,0 +1,32 @@
+// What a class says of its fields and functions, defaults, and how objects print.
+class Account {
+    balance: i64 = 0,
+    log: ?fn(i64) = nullptr,
+public:
+    const id: i32,
+    immutable owner: str = "nobody",
+    note: str = "",
+    fn put(self, n: i64) -> bool { if n < 0 { return false; } self.balance += n; self.owner = "changed"; return true; }
+    fn get(self) -> i64 { return self.balance; }
+    fn other(self, o: Account) -> i64 { return o.balance + self.balance; }
+}
+enum Tree { Leaf, Node(l: Box, r: Box) }
+class Box { public: t: Tree = Tree.Leaf, n: i32 }
+fn sum(b: Box) -> i32 { match b.t { Leaf => { return b.n; } Node(l, r) => { return b.n + sum(l) + sum(r); } } }
+fn main() {
+    let a = new Account{id: 3};
+    println("{} {} {}", a.put(5), a.put(-1), a.get());
+    a.note = "hello";
+    println("{} {} {} {}", a.id, a.owner, a.note, a);
+    println("{}", a.other(new Account{id: 4}));
+    let t = new Box{n: 1, t: Tree.Node(new Box{n: 2}, new Box{n: 3})};
+    println("{} {}", sum(t), t);
+    let xs = [new Box{n: 5}, t];
+    println("{}", xs);
+    let p = &a.note; *p = "via pointer"; println("{}", a.note);
+    var maybe: ?Account = a;
+    if maybe != nullptr { println("{}", maybe.id); }
+    println("{}", maybe);
+    free(a);
+    println("{} {}", maybe, a);
+}

@@ -1,0 +1,3 @@
+// expect-error: `f` overrides nothing: `A` has no parent
+class A { override fn f(self) { } }
+fn main() { }

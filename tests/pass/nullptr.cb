@@ -1,0 +1,102 @@
+// nullptr.cb: SPEC section 9a: pointers and functions that may be nullptr, and checking them.
+extern "stdlib.h" fn abs(x: i32) -> i32;
+struct Node { value: i32, next: ?*Node }
+struct Button { label: str, action: ?fn(i32) -> i32 }
+enum Found { At(p: *Node), Nowhere }
+
+fn Node.sum(self: *Node) -> i32 {
+    var total = 0;
+    var p: ?*Node = self;
+    while p != nullptr {                       // the classic walk along a list
+        total += p.value;
+        p = p.next;
+    }
+    return total;
+}
+fn Node.twice(self) -> i32 { return self.value * 2; }
+
+fn find(head: ?*Node, value: i32) -> ?*Node {
+    var p = head;
+    while p != nullptr && p.value != value { p = p.next; }      // the right side can count on the left
+    return p;
+}
+fn last(head: *Node) -> *Node {
+    var p = head;
+    loop {
+        let next = p.next;
+        if next == nullptr { return p; }
+        p = next;
+    }
+}
+fn length(p: ?*Node) -> i32 {
+    if p == nullptr { return 0; }              // from here on p is there
+    return 1 + length(p.next);
+}
+fn value_or(p: ?*Node, other: i32) -> i32 { if p != nullptr { return p.value; } else { return other; } }
+fn both(a: ?*Node, b: ?*Node) -> i32 {
+    if a == nullptr || b == nullptr { return -1; }
+    return a.value * b.value;
+}
+fn small(p: ?*Node) -> bool { return p == nullptr || p.value < 10; }
+fn press(b: Button, n: i32) -> i32 {
+    let action = b.action;                     // a field could change in between, so it is looked at once
+    if action != nullptr { return action(n); }
+    return -1;
+}
+fn square(x: i32) -> i32 { return x * x; }
+fn count_positive(ps: []?*Node) -> i32 {
+    var n = 0;
+    for p in ps {
+        if p == nullptr { continue; }
+        if !(p.value > 0) { continue; }
+        n += 1;
+    }
+    return n;
+}
+fn change(p: *?*Node, to: ?*Node) { *p = to; }
+
+const NOBODY: ?*Node = nullptr;
+var head: ?*Node = nullptr;
+
+fn main() {
+    var c = Node{ value: 30, next: nullptr };
+    var b = Node{ value: 20, next: &c };
+    var a = Node{ value: 1, next: &b };
+    println("{} {} {}", a.sum(), length(&a), length(nullptr));
+    println("{} {}", value_or(find(&a, 20), -1), value_or(find(&a, 99), -1));
+    println("{} {}", last(&a).value, both(&a, &b) + both(&a, NOBODY));
+    println("{} {} {}", small(&a), small(&b), small(nullptr));
+
+    let f = find(&a, 30);
+    println("{} {}", f == &c, f != &c);        // a *Node with a ?*Node
+    if f != nullptr { println("{} {}", f.twice(), (*f).value); }
+
+    var p: ?*Node = &a;                        // known to be there, because it was just given something
+    println("{}", p.value);
+    p = nullptr;
+    println("{}", p);
+    if p == nullptr { p = &b; }                // there on both ways
+    println("{}", p.value);
+    do { let n = p; if n == nullptr { break; } print("{} ", n.value); p = n.next; } while p != nullptr;
+    println("done");
+
+    var q: ?*Node = &a;
+    change(&q, &c);                            // so q can change without an assignment, and is copied to be checked
+    let now = q;
+    if now != nullptr { println("{}", now.value); }
+
+    println("{} {}", press(Button{ label: "a", action: square }, 5), press(Button{ label: "b", action: nullptr }, 5));
+    println("{} {}", Button{ label: "b", action: zero }, Button{ label: "c", action: abs });
+    var list: [3]?*Node = zero;
+    list[1] = &a;
+    println("{} {}", count_positive(list[..]), list[0] == nullptr);
+    let made = alloc(?*Node, 2);
+    defer free(made);
+    println("{}", made);
+    println("{}", (find(&a, 20) as *Node).value);               // `as` says it has to be there
+    println("{}", sizeof(?*Node) == sizeof(*Node));
+    head = &a;
+    let h = head;
+    if h != nullptr { println("{}", h.sum()); }
+    match Found.At(&b) { At(n) => println("{}", n.value); Nowhere => {} }
+}

@@ -1,0 +1,9 @@
+// expect-panic: this Shape has ended
+class Shape { }
+class Circle : Shape { }
+fn main() {
+    let s: Shape = new Circle{};
+    let other = s;
+    free(other);
+    match s { Circle => { println("circle"); } _ => { println("something"); } }
+}

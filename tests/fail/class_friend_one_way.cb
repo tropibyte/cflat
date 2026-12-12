@@ -1,0 +1,4 @@
+// expect-error: `tools` is private in class `Locksmith`
+class Door { friend Locksmith; fn steal(self, l: Locksmith) -> i32 { return l.tools; } }
+class Locksmith { tools: i32 = 3 }
+fn main() { }

@@ -1,0 +1,9 @@
+// expect-panic: this Shape has ended
+class Shape { public virtual fn area(self) -> i32; }
+class Circle : Shape { override fn area(self) -> i32 { return 3; } }
+fn main() {
+    let s: Shape = new Circle{};
+    println("{}", s.area());
+    free(s);
+    println("{}", s.area());
+}

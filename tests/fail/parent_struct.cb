@@ -1,0 +1,4 @@
+// expect-error: `S` is not a class, so it can't be a parent
+struct S { x: i32 }
+class A : S { }
+fn main() { }

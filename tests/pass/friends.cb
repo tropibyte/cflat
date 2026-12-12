@@ -1,0 +1,26 @@
+// Who a class trusts: `friend` with everything, `mutable(...)` with one field.
+class Door {
+    friend Locksmith, kick;
+    lock: i32 = 7,
+    mutable(Painter) coat: i32 = 1,
+    friend: str = "none",
+public:
+    mutable(Painter, repaint) color: str,
+    immutable width: i32 = 80,
+    fn coats(self) -> i32 { return self.coat; }
+    private fn jam(self) { self.lock = -1; }
+}
+class Locksmith { public fn open(self, d: Door) -> i32 { d.width = 81; d.jam(); return d.lock; } }
+struct Painter { n: i32 }
+fn Painter.paint(self, d: Door, c: str) { d.color = c; d.coat += 1; let p = &d.color; *p = c; }
+fn kick(d: Door) { d.lock = 0; d.friend = "nobody"; }
+fn repaint(d: Door) { d.color = "grey"; }
+fn main() {
+    let d = new Door{color: "red"};
+    println("{}", new Locksmith{}.open(d));
+    Painter{n: 1}.paint(d, "blue");
+    println("{} {}", d.color, d.coats());
+    kick(d);
+    repaint(d);
+    println("{}", d);
+}

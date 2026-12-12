@@ -1,0 +1,16 @@
+// expect-error: a Button is never a Other
+class Control {
+    secret: i32 = 0,
+    protected state: i32 = 0,
+public:
+    name: str,
+    immutable width: i32 = 10,
+    virtual fn draw(self) { println("{}", self.name); }
+    virtual fn area(self, scale: i32) -> i32;
+    fn hide(self) { self.state = 1; }
+    private fn inside(self) { }
+}
+class Button : Control { public: override fn area(self, scale: i32) -> i32 { return scale; } }
+class Other { }
+fn f(b: Button) { match b { Other => {} _ => {} } }
+fn main() { }

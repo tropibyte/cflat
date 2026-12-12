@@ -1,0 +1,3 @@
+// expect-error: unknown type `Nothing`
+class A : Nothing { }
+fn main() { }

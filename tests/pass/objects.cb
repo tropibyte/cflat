@@ -1,0 +1,91 @@
+// When objects end: loops, `try`, structs, enums, arrays, `free` in their own functions. Everything is let go once.
+struct Pair { a: Node, b: ?Node }
+enum Slot { Empty, Full(node: Node), Two(a: Node, n: i32) }
+enum Oops { Bad, Worse }
+
+class Node {
+public:
+    name: str,
+    next: ?Node = nullptr,
+
+    fn make(name: str) -> Node { return new Node{name: name}; }
+    fn close(self) { free(self); println("  still {}", self.name); }
+    fn self_again(self) -> Node { return self; }
+    ~Node() { println("  end {}", self.name); }
+}
+
+fn pass(n: Node) -> Node { return n; }
+fn fails(n: Node, bad: bool) -> Node!Oops {
+    let extra = Node.make("extra");
+    if bad { return err Oops.Bad; }
+    return n;
+}
+fn tries(bad: bool) -> i32!Oops {
+    defer println("  deferred");
+    let a = Node.make("a");
+    let got = try fails(Node.make("arg"), bad);
+    println("  got {}", got.name);
+    return 1;
+}
+fn two(a: Node, b: Node) -> str { return b.name; }
+fn tries2() -> str!Oops {
+    return two(Node.make("first"), try fails(Node.make("second"), true));
+}
+
+fn main() {
+    println("loops");
+    for i in 0..4 {
+        let n = Node.make("loop");
+        if i == 1 { continue; }
+        if i == 2 { break; }
+    }
+    println("try ok"); let x = tries(false) catch 9; println("{}", x);
+    println("try bad"); let y = tries(true) catch 9; println("{}", y);
+    println("try mid"); println("{}", tries2() catch "caught");
+    println("struct");
+    {
+        var p = Pair{a: Node.make("pa"), b: Node.make("pb")};
+        let q = p;
+        p.a = Node.make("pa2");
+        p.b = nullptr;
+        println("  {} {}", q.a.name, p.a.name);
+    }
+    println("enum");
+    {
+        var s = Slot.Empty;
+        s = Slot.Full(Node.make("sf"));
+        match s { Full(n) => println("  has {}", n.name); _ => {} }
+        s = Slot.Two(Node.make("s2"), 3);
+    }
+    println("array");
+    {
+        var arr = [Node.make("x"), Node.make("y"), Node.make("z")];
+        for n in arr { println("  each {}", n.name); }
+        for n in [Node.make("t1"), Node.make("t2")] { if n.name == "t1" { break; } }
+        arr[1] = arr[0];
+    }
+    println("slice");
+    {
+        let s = alloc(?Node, 3);
+        s[0] = Node.make("h0"); s[2] = Node.make("h2");
+        free(s);
+    }
+    println("method frees itself");
+    { let n = Node.make("me"); let m = n; n.close(); println("  {}", m == nullptr); }
+    Node.make("temp").close();
+    println("chain {}", Node.make("c").self_again().self_again().name);
+    println("list");
+    {
+        var head: ?Node = nullptr;
+        for i in 0..200000 { let n = new Node{name: "l"}; n.next = head; head = n; if i == 3 { break; } }
+        while head != nullptr { head = head.next; println("  step"); }
+    }
+    println("let _");
+    let _ = Node.make("ignored");
+    Node.make("statement");
+    println("{}", Node.make("printed"));
+    let z = pass(pass(Node.make("z")));
+    assert(z != nullptr);
+    println("{} {}", z == z, z == Node.make("other"));
+    println("end of main");
+}

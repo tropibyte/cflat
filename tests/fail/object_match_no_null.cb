@@ -1,0 +1,15 @@
+// expect-error: `nullptr` can't match Control
+class Control {
+    secret: i32 = 0,
+    protected state: i32 = 0,
+public:
+    name: str,
+    immutable width: i32 = 10,
+    virtual fn draw(self) { println("{}", self.name); }
+    virtual fn area(self, scale: i32) -> i32;
+    fn hide(self) { self.state = 1; }
+    private fn inside(self) { }
+}
+class Button : Control { public: override fn area(self, scale: i32) -> i32 { return scale; } }
+fn f(c: Control) { match c { nullptr => {} _ => {} } }
+fn main() { }

@@ -1,0 +1,20 @@
+42 81 10
+14 49
+36
+0: 8
+1: 16
+4 2: 4
+64
+Button{label: "go", action: fn, count: 6} 36
+4
+hello
+[1, 1, 1]
+true false
+1.41 5.00
+2.5 Vec2{x: 2.5, y: 0.0}
+ok(4) err(Bad.Odd(7))
+-1
+36
+callee 1 2 = 3
+0 10
+true

@@ -1,0 +1,5 @@
+// expect-error: a class has one parent
+class A { }
+class B { }
+class C : A, B { }
+fn main() { }

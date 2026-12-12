@@ -1,0 +1,3 @@
+// expect-error: `nullptr` needs a known type here
+struct Node { value: i32, next: ?*Node }
+fn main() { let p = nullptr; }

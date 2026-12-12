@@ -1,0 +1,8 @@
+// expect-error: `p` may be nullptr
+struct Node { value: i32, next: ?*Node }
+fn f(first: ?*Node) {
+    var p = first;
+    if p == nullptr { return; }
+    loop 2 { println("{}", p.value); p = p.next; }           // true on the first pass only
+}
+fn main() { f(nullptr); }

@@ -1,4 +1,5 @@
 __pycache__/
+lib/build/
 *.pyc
 *.exe
 *.o

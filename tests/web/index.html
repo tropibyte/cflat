@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<!-- Tests of web/cflat.js in a browser. In the project folder: python -m http.server
+     then open http://localhost:8000/tests/web/ -->
+<html lang="en">
+<head><meta charset="utf-8"><title>C♭ web tests</title><script src="../../web/cflat.js"></script></head>
+<body>
+<h1 id="verdict">running...</h1>
+<ul id="results"></ul>
+<div id="area">
+  <button id="b1" onclick="clicked('from html')">b1</button> <button id="b2" class="many">b2</button> <button class="many" id="b3">b3</button>
+  <input id="field" value=" 12.5 "> <input id="box" type="checkbox"> <p id="out">old</p> <p id="out2">old</p> <div id="list"></div>
+  <canvas id="c" width="200" height="100" style="width:100px;height:50px;position:absolute;left:300px;top:0"></canvas>
+</div>
+<script>
+window.seen = [];
+const errors = [];
+cflat.onerror = e => errors.push(e.message);
+cflat.provide('app', 'pub extern fn note(text: str); pub extern fn add(a: i32, b: f64) -> f64; pub extern fn fail(); pub extern fn back(n: i32) -> i32; pub extern fn bad() -> u8;\n' +
+    'pub extern fn sum(xs: []i32) -> i32; pub extern fn word() -> str; pub extern fn big() -> u64; ' +
+    'pub extern fn keep(f: fn(i32, str) -> i32); pub extern fn with(f: fn(fn(i32) -> i32, []i32) -> i32) -> i32; pub extern fn pass(f: fn(i32) -> i32) -> fn(i32) -> i32;', {
+    keep: f => { window.keptFunction = f; },
+    with: f => f(n => n, [1]),
+    pass: f => f,
+    note: t => { seen.push(t); },
+    add: (a, b) => a + b,
+    fail: () => { throw new Error('no luck'); },
+    back: n => n <= 0 ? 0 : twice_over(n - 1) + 1,
+    bad: () => 1.5,
+    sum: xs => { let t = 0; for (const x of xs) t += x; return t; },
+    word: () => 'w♭rd',
+    big: () => 2n ** 64n - 1n,
+});
+</script>
+<script type="text/cflat" name="first">
+import page;
+import app;
+import shapes;
+enum E { No(n: i32) }
+struct Pt { x: i32 }
+var kept: str = "nothing";
+var ticks = 0;
+var timer = 0;
+var frames = 0;
+fn main() {
+    app.note("main of first");
+    page.on(".many", "click", many);
+    page.on("#field", "keydown", key);
+    page.on("#c", "click", on_canvas);
+    timer = page.every(5.0, tick);
+    page.after(5.0, later);
+    page.every(5.0, breaks);
+    page.every_frame(frame);
+}
+pub fn clicked(how: str) { app.note(how); kept = how; }
+fn many() { app.note(page.target()); }
+fn key() { app.note(page.key()); }
+fn tick() { ticks += 1; if ticks == 3 { page.cancel(timer); } }
+pub fn tick_count() -> i32 { return ticks; }
+fn later() { app.note("later"); }
+var broke = 0;
+fn breaks() { broke += 1; assert(broke < 2); }
+fn frame() { frames += 1; }
+pub fn frame_count() -> i32 { return frames; }
+pub fn kept_text() -> str { return kept; }
+pub fn mix(a: i8, b: u64, c: f32, d: bool, e: str) -> str { page.print_into("#out"); print("{} {} {} {} {}", a, b, c, d, e); return e; }
+pub fn need(n: i32) -> i64 ! E { if n < 0 { return err E.No(n); } return 5000000000; }
+pub fn huge() -> u64 { return 18446744073709551615; }
+pub fn doubled(xs: []f64) -> []f64 { for i in 0..xs.len { xs[i] = xs[i] * 2.0; } return xs; }
+pub fn point() -> Pt { return Pt{ x: 4 }; }
+pub fn twice_over(n: i32) -> i32 { return app.back(n); }
+pub fn ask() -> f64 { return app.add(2, 0.5); }
+pub fn ask_sum() -> i32 { let xs: [3]i32 = [1, -5, 10]; return app.sum(xs[..]); }
+pub fn ask_word() -> usize { println("{} {}", app.word(), app.big()); return app.word().len; }
+pub fn call_fail() { app.fail(); }
+pub fn call_bad() { app.bad(); }
+pub fn missing() { page.set_text("#nope", "x"); }
+pub fn forever() { loop { } }
+pub fn crash(i: usize) -> i32 { let xs = [1, 2]; return xs[i]; }
+pub fn shared() -> i32 { return shapes.use_it(); }
+pub fn deep(n: i64) -> i64 { return deep(n + 1) + 1; }
+pub fn dom() -> bool {
+    page.set_text("#out2", "new"); page.add("#list", "b", "<i>"); page.add("#list", "b", "two"); page.remove("#list b");
+    page.set_checked("#box", true); page.add_class("#out2", "red"); page.set_attribute("#out2", "title", "t"); page.hide("#b3");
+    page.save("k", "värde"); page.set_style("#out2", "color", "rgb(1, 2, 3)");
+    return page.text("#out2") == "new" && page.count("#list b") == 1 && page.text("#list") == "two" && page.checked("#box") && page.has_class("#out2", "red")
+        && page.attribute("#out2", "title") == "t" && page.attribute("#out2", "none") == "" && page.load("k") == "värde" && page.number("#field") == 12.5;
+}
+fn scaled(n: i32, t: str) -> i32 { return n * t.len as i32; }
+pub fn give() { app.keep(scaled); }
+fn plus1(n: i32) -> i32 { return n + 1; }
+pub fn get_fn() -> fn(i32) -> i32 { return plus1; }
+pub fn run_fn(f: fn(i32) -> i32, n: i32) -> i32 { return f(n); }
+pub fn round_trip() -> bool { return app.pass(plus1) == plus1 && app.pass(plus1)(1) == 2; }
+pub fn perhaps(f: ?fn(i32) -> i32) -> ?fn(i32) -> i32 { if f == nullptr { return plus1; } println("{}", f(1)); return nullptr; }
+import canvas;
+fn on_canvas() { canvas.use("#c"); println("{.0} {.0}", canvas.mouse_x(), canvas.mouse_y()); app.note("canvas"); }
+</script>
+<script type="text/cflat">
+fn main() { let x: u8 = 300; }
+</script>
+<script type="text/cflat" src="shapes.cb"></script>
+<script type="text/cflat" name="last">
+import app;
+import first;
+import shapes;
+fn main() -> !Bad { app.note("main of last"); return err Bad.Luck; }
+enum Bad { Luck }
+pub fn also_shared() -> i32 { return shapes.use_it() * 100; }
+</script>
+<script>
+(async () => {
+    let failed = 0, total = 0;
+    const check = (name, ok, got) => {
+        total++;
+        if (!ok) failed++;
+        const li = document.createElement('li');
+        li.textContent = (ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ': ' + JSON.stringify(got, (_, v) => typeof v === 'bigint' ? v + 'n' : v));
+        document.getElementById('results').append(li);
+    };
+    const same = (name, got, want) => check(name, Object.is(got, want), got);
+    const throws = (name, f, status, text) => {
+        try { f(); check(name, false, 'it did not throw'); }
+        catch (e) { check(name, e instanceof cflat.CflatError && e.status === status && e.message.includes(text), [e.status, e.message]); }
+    };
+    const wait = ms => new Promise(r => setTimeout(r, ms));
+    const lines = [], log = console.log;
+    await cflat.ready;
+    same('mains ran in order', seen.join('|'), 'main of first|main of last');
+    check('a script that does not compile is reported', errors.some(e => e.includes('script2.cb:2:25: error: integer literal 300')), errors);
+    check('an error from main is reported', errors.includes('Bad.Luck'), errors);
+    same('only those two', errors.length, 2);
+    document.getElementById('b1').click();
+    same('onclick calls a pub fn', seen[2], 'from html');
+    for (let i = 0; i < 1500; i++) mix(1, 2, 3, true, 'filler');
+    same('text that is kept stays', kept_text(), 'from html');
+    document.getElementById('b2').click(); document.getElementById('b3').click();
+    same('page.on, several elements', seen.slice(3).filter(t => t[0] === 'b').join(), 'b2,b3');
+    document.getElementById('field').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }));
+    same('page.key', seen[seen.length - 1], 'Enter');
+    same('arguments and text', mix(-128, 2n ** 63n, '0.5', 1, 'é♭😀'), 'é♭😀');
+    same('print_into', document.getElementById('out').textContent, '-128 9223372036854775808 0.5 true é♭😀');
+    throws('a number that does not fit', () => mix(200, 0, 0, 0, ''), 'misuse', '200, which does not fit in i8');
+    throws('a fraction for an integer', () => need(1.5), 'misuse', 'a float, not a i32');
+    throws('too few arguments', () => need(), 'misuse', 'takes 1 argument(s), and was given 0');
+    same('an i64 result', need(1), 5000000000);
+    same('a big u64 result', huge(), 2n ** 64n - 1n);
+    throws('an error result', () => need(-3), 'error', 'E.No(-3)');
+    const a = new Float64Array([1.5, -2]), d = doubled(a);
+    check('arrays go both ways', a[0] === 3 && a[1] === -4 && d instanceof Float64Array && d.length === 2 && d[1] === -4, [a, d]);
+    same('a plain array', doubled([4]).join(), '8');
+    same('a struct, as text', point(), 'Pt{x: 4}');
+    same('C♭ calls JavaScript', ask(), 2.5);
+    same('with an array', ask_sum(), 6);
+    console.log = t => lines.push(t);
+    same('with text', ask_word(), 6);
+    same('and calls back and forth', twice_over(20), 20);
+    give();
+    same('JavaScript keeps a C♭ function', keptFunction(7, 'abc'), 21);
+    same('and gets the same one again', (give(), keptFunction) === keptFunction, true);
+    throws('with the arguments checked', () => keptFunction(1.5, ''), 'misuse', 'argument `n` of `scaled` is a float, not a i32');
+    same('a C♭ function as a result', get_fn()(41), 42);
+    same('and as an argument', run_fn(get_fn(), 1), 2);
+    throws('of the right type', () => run_fn(keptFunction, 1), 'misuse', 'a fn(i32, str) -> i32, not a fn(i32) -> i32');
+    throws('not a JavaScript one', () => run_fn(x => x, 1), 'misuse', 'not a fn(i32) -> i32');
+    same('C♭ gets its own function back', round_trip(), true);
+    same('null is nullptr', perhaps(null)(9), 10);
+    same('and nullptr is null', perhaps(get_fn()), null);
+    throws('but not for a plain function', () => run_fn(null, 1), 'misuse', 'nothing, not a fn(i32) -> i32');
+    throws('a JavaScript exception is a panic', call_fail, 'panic', 'no luck');
+    throws('a wrong result from JavaScript', call_bad, 'panic', "the host's `bad` returned a float, not a u8");
+    throws('no such element', missing, 'panic', 'nothing on this page matches "#nope"');
+    throws('a panic says where', () => crash(7), 'panic', 'panic at first.cb:45: index 7 is out of bounds for length 2');
+    same('and the script goes on', crash(1), 2);
+    throws('stack overflow', () => deep(0), 'panic', 'stack overflow');
+    throws('going too deep through JavaScript', () => twice_over(500), 'panic', 'stack overflow');
+    same('and the script goes on again', twice_over(3), 3);
+    cflat.program.setLimit(1e6);
+    throws('an endless loop', forever, 'panic', 'more than 1000000 times');
+    cflat.program.setLimit(1e9);
+    same('the page itself', dom(), true);
+    same('src and import from files', box_area(3, 4), 24);
+    same('scripts share modules', shared() * 10 + also_shared(), 10 + 200);
+    same('cflat.scripts', cflat.scripts.shapes.use_it(), 3);
+    const r = document.getElementById('c').getBoundingClientRect();
+    document.getElementById('c').dispatchEvent(new MouseEvent('click', { clientX: r.left + 25, clientY: r.top + 10 }));
+    console.log = log;
+    same('println goes to the console', lines.join('|'), 'w♭rd 18446744073709551615|2|50 20');
+    await wait(400);
+    same('every and cancel', tick_count(), 3);
+    check('after', seen.includes('later'), seen);
+    check('every_frame', frame_count() > 2, frame_count());
+    same('a timer that panics stops', errors.filter(e => e.includes('assertion failed')).length, 1);
+    const p = await cflat.Program.create();
+    const nested = n => 'fn main() { let x = ' + '('.repeat(n) + '1' + ')'.repeat(n) + '; }';
+    p.load('ok', nested(300));
+    throws('code nested too deeply', () => p.load('n', nested(100000)), 'compile error', 'nested too deeply');
+    p.load('ok', nested(10));
+    const before = p.x.memory.buffer.byteLength;
+    p.load('leak', 'pub fn f(s: str) -> str { return s; }');
+    for (let i = 0; i < 20000; i++) p.call('f', 'x'.repeat(1000));
+    check('calls do not use up memory', p.x.memory.buffer.byteLength - before < 3e6, p.x.memory.buffer.byteLength - before);
+    document.getElementById('verdict').textContent = failed ? `${failed} of ${total} FAILED` : `all ${total} passed`;
+})().catch(e => { document.getElementById('verdict').textContent = 'FAILED: ' + e.stack; });
+</script>
+</body>
+</html>

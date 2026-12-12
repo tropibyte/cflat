@@ -1,0 +1,4 @@
+// expect-error: `p` may be nullptr
+struct Node { value: i32, next: ?*Node }
+fn f(p: ?*Node) -> i32 { return p.value; }
+fn main() { println("{}", f(nullptr)); }

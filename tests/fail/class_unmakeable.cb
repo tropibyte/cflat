@@ -1,0 +1,3 @@
+// expect-error: only `Sealed`'s own functions can make one: `key` is private and has no default
+class Sealed { key: i32 }
+fn main() { let s = new Sealed{}; }

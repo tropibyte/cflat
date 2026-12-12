@@ -1,0 +1,12 @@
+// expect-error: access denied: `owner` of a `Account` can only be changed by `Account`
+class Account {
+    balance: i64 = 0,
+public:
+    const id: i32,
+    immutable owner: str = "nobody",
+    note: str = "",
+    fn put(self, n: i64) { self.balance += n; }
+    protected fn inside(self) {}
+    private fn deep(self) {}
+}
+fn main() { var a = new Account{id: 1}; a.owner = "me"; }

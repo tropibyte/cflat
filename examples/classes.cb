@@ -1,0 +1,60 @@
+// Classes: objects on the heap, counted, and gone when nothing refers to them any more.
+
+class Card {
+    visits: i32 = 0,                        // private: nobody else needs to know
+public:
+    const name: str,                        // set once, by `new`
+    immutable notes: i32 = 0,               // others can read it; only a Card changes it
+    mutable(Painter) color: str = "white",  // and this one a Painter can change too
+    next: ?Card = nullptr,                  // the card after this one, if there is one
+
+    fn visit(self) -> i32 {
+        self.visits += 1;
+        return self.visits;
+    }
+    fn note(self, text: str) {
+        self.notes += 1;
+        println("{}: {} ({})", self.name, text, self.notes);
+    }
+    ~Card() { println("{} is thrown away", self.name); }
+}
+
+class Painter {
+public:
+    favorite: str,
+    fn paint(self, c: Card) { c.color = self.favorite; }
+}
+
+// A function that makes an object hands it to the caller. Nobody has to free it.
+fn stack_of(names: []str) -> ?Card {
+    var first: ?Card = nullptr;
+    for name in names { first = new Card{name: name, next: first}; }
+    return first;
+}
+
+fn main() {
+    let home = new Card{name: "Home"};
+    let same = home;                        // another reference to the same card
+    same.visit();
+    println("visit {} to {}", home.visit(), home.name);
+    home.note("hello");
+
+    let p = new Painter{favorite: "blue"};
+    p.paint(home);
+    println("{} is {}", home.name, home.color);
+
+    {
+        let scratch = new Card{name: "Scratch"};
+        scratch.note("soon gone");
+    }                                       // nothing refers to it now
+
+    free(home);                             // or end it here and now: every reference knows
+    println("gone: {}", same == nullptr);
+
+    var names = ["C", "B", "A"];
+    var card = stack_of(names[..]);
+    while card != nullptr {
+        println("at {}", card.name);
+        card = card.next;                   // lets go of the card we leave
+    }
+}

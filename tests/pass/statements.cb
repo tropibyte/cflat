@@ -1,0 +1,24 @@
+// statements.cb: D-1 (`defer` takes any statement), V-6 (a cast drops the fraction, then checks the range), E-11.
+enum Bad { No }
+fn get() -> i32 ! Bad { return 1; }
+fn arr() -> [3]i32 { print("arr "); return [1, 2, 3]; }
+fn work() -> !Bad {
+    var n = 0;
+    {
+        defer n = 5;
+        defer if n == 0 { println("still 0"); }
+        defer for i in 0..2 { print("{} ", i); }
+    }
+    println("{}", n);
+    try get();                                   // results nobody needs are fine, and cause no warnings
+    get() catch 0;
+    n = 6;
+}
+fn main() -> !Bad {
+    try work();
+    println("{} {} {}", -128.5 as i8, 255.9 as u8, -0.5 as u8);
+    println("{}", arr().len);                    // the length is known, but the call still happens
+    var tries = 0;
+    do { tries += 1; if tries < 3 { continue; } break; } while true;
+    println("{}", tries);
+}

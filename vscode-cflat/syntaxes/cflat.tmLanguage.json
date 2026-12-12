@@ -25,7 +25,7 @@
       "patterns": [
         {
           "name": "string.quoted.double.cflat",
-          "begin": "\\b([cw])?\"", "beginCaptures": { "1": { "name": "storage.modifier.string-prefix.cflat" } },
+          "begin": "(?:\\b([cw]))?\"", "beginCaptures": { "1": { "name": "storage.modifier.string-prefix.cflat" } },
           "end": "\"",
           "patterns": [
             { "include": "#escapes" },
@@ -54,7 +54,7 @@
           }
         },
         {
-          "match": "\\b(struct|enum)\\s+([A-Za-z_]\\w*)",
+          "match": "\\b(struct|enum|class)\\s+([A-Za-z_]\\w*)",
           "captures": { "1": { "name": "storage.type.cflat" }, "2": { "name": "entity.name.type.cflat" } }
         }
       ]
@@ -64,8 +64,10 @@
         { "name": "keyword.control.cflat", "match": "\\b(if|else|while|until|do|loop|for|foreach|in|match|return|break|continue|defer|try|catch|err)\\b" },
         { "name": "storage.type.cflat", "match": "\\b(fn|let|var|const|struct|enum)\\b" },
         { "name": "storage.modifier.cflat", "match": "\\b(pub|extern|import)\\b" },
+        { "name": "storage.modifier.cflat", "match": "\\b(public|protected|private)\\b(?=\\s*(:|\\w))|\\b(immutable|friend|virtual|override)\\b(?=\\s+\\w)|\\bmutable\\b(?=\\s*\\()" },
+        { "name": "keyword.operator.new.cflat", "match": "\\bnew\\b(?=\\s+[A-Za-z_])" },
         { "name": "keyword.operator.word.cflat", "match": "\\bas\\b" },
-        { "name": "constant.language.cflat", "match": "\\b(true|false|zero)\\b" },
+        { "name": "constant.language.cflat", "match": "\\b(true|false|zero|nullptr)\\b" },
         { "name": "variable.language.self.cflat", "match": "\\bself\\b" }
       ]
     },

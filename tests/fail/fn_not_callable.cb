@@ -1,0 +1,2 @@
+// expect-error: `x` is a i32, not a function
+fn main() { let x = 5; x(1); }

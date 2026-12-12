@@ -1,0 +1,4 @@
+// expect-panic: stack overflow
+fn down(f: fn(i64) -> i64, n: i64) -> i64 { return f(n + 1) + 1; }
+fn again(n: i64) -> i64 { return down(again, n); }       // recursion the call graph doesn't show directly
+fn main() { println("{}", again(1)); }

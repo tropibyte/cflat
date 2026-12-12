@@ -1,0 +1,13 @@
+// expect-error: `lock` is private in class `Door`
+class Door {
+    friend Locksmith;
+    lock: i32 = 7,
+    mutable(Painter) coat: i32 = 1,
+public:
+    mutable(Painter) color: str,
+}
+class Locksmith { }
+class Painter { }
+fn main() { }
+class Other { mutable(f) n: i32 = 0, m: i32 = 0 }
+fn f(o: Other, d: Door) { o.n = 1; d.lock = 2; }

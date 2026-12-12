@@ -1,0 +1,23 @@
+// names.cb: any C♭ name works, whatever it means to a C compiler.
+extern fn puts(s: *u8) -> i32;                  // no header, though the generated C includes stdio.h itself
+struct Os { linux: bool, unix: bool, int: i32, int_: i32, EOF: i32 }
+struct S { x: i32 }
+fn S.m(self) -> i32 { return 1; }
+fn S__m() -> i32 { return 2; }
+enum E { A, B }
+fn E.A(self) -> i32 { return 3; }
+fn ignore(_: i32, _: i32) { }
+
+fn main() {
+    let asm = 1;
+    let EOF = 2;
+    let size_t = 3;
+    let linux = 4;
+    let _cbv1 = 5;
+    let xs = [asm, EOF, size_t, linux, _cbv1];
+    println("{}", xs[1..5]);
+    println("{}", Os{ linux: true, unix: false, int: 1, int_: 2, EOF: 3 });
+    println("{} {} {}", S{ x: 0 }.m(), S__m(), E.B.A());
+    ignore(1, 2);
+    println("{}", puts(c"") >= 0);
+}

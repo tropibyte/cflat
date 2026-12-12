@@ -1,0 +1,3 @@
+// expect-error: `property` isn't built yet
+class A { w: i32 = 0, immutable property B.w = w; }
+fn main() { }

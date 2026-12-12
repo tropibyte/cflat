@@ -1,0 +1,4 @@
+// expect-error: struct `P` has no field `area`
+struct P { x: i32 }
+fn P.area(self) -> i32 { return self.x; }
+fn main() { let p = P{ x: 1 }; let f = p.area; }         // it would have to remember p; write P.area

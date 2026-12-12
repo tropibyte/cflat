@@ -1,0 +1,72 @@
+// One parent: fields and functions that come from it, `virtual` and `override`, and finding out what an object is.
+class Shape {
+    made: i32 = 1,
+    protected seen: i32 = 0,
+public:
+    name: str,
+    immutable scale: f64 = 1.0,
+    virtual fn area(self) -> f64;
+    virtual fn describe(self) { self.seen += 1; println("{} has area {.2} ({}, seen {})", self.name, self.area(), self.made, self.seen); }
+    fn grow(self, by: f64) -> Shape { self.scale *= by; return self; }
+    fn count() -> i32 { return total; }
+    ~Shape() { println("shape {} ends, area {.2}", self.name, self.area()); }
+}
+var total: i32 = 0;
+class Circle : Shape {
+public:
+    r: f64,
+    override fn area(self) -> f64 { return 3.0 * self.r * self.r * self.scale; }
+    fn bounce(self) { self.seen += 10; self.scale = 2.0; }
+    ~Circle() { println("circle ends"); }
+}
+class Rect : Shape {
+public:
+    w: f64, h: f64, label: ?Shape = nullptr,
+    override fn area(self) -> f64 { return self.w * self.h; }
+    override fn describe(self) { print("rect: "); Shape.describe(self); }
+}
+class Square : Rect {
+    override fn describe(self) { print("square: "); Rect.describe(self); }
+    ~Square() { println("square ends"); }
+}
+fn kind(s: ?Shape) -> str {
+    match s {
+        Square | Circle => { return "round or square"; }
+        Rect(r) => { return r.name; }
+        nullptr => { return "nothing"; }
+        Shape => { return "some shape"; }
+    }
+}
+fn sure(s: Shape) -> f64 {
+    match s {
+        Square(q) => { return q.w; }
+        Circle(c) => { c.bounce(); return c.r; }
+        _ => { return -1.0; }
+    }
+}
+fn make(i: i32) -> Shape {
+    if i == 0 { return new Circle{name: "c", r: 2.0}; }
+    if i == 1 { return new Rect{name: "r", w: 2.0, h: 3.0}; }
+    return new Square{name: "s", w: 4.0, h: 4.0, label: new Circle{name: "inner", r: 1.0}};
+}
+fn main() {
+    for i in 0..3 {
+        let s = make(i);
+        s.describe();
+        println("{} {.1}", kind(s), sure(s));
+        println("{}", s);
+        s.grow(2.0).describe();
+    }
+    println("{}", kind(nullptr));
+    let c = new Circle{name: "one", r: 1.0};
+    let s: Shape = c;
+    let m: ?Shape = c;
+    println("{} {} {}", s == c, c == m, m != s);
+    let all: [2]Shape = [c, new Rect{name: "two", w: 1.0, h: 1.0}];
+    for x in all { println("{.1}", x.area()); }
+    println("{}", all);
+    let f = Circle.area;
+    println("{.1} {}", f(c), Circle.count());
+    free(s);
+    println("{} {}", c == nullptr, kind(m));
+}

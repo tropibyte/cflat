@@ -1,0 +1,3 @@
+// expect-error: `P` is not a class, so it needs no `new`
+struct P { x: i32 }
+fn main() { let p = new P{x: 1}; }

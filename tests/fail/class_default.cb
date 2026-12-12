@@ -1,0 +1,4 @@
+// expect-error: calls aren't allowed in a global's initial value
+fn f() -> i32 { return 1; }
+class B { a: i32 = f() }
+fn main() { }

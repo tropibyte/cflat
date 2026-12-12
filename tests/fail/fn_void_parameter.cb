@@ -1,0 +1,2 @@
+// expect-error: a parameter can't be void
+fn main() { let f: fn(void) = zero; }

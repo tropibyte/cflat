@@ -1,0 +1,3 @@
+// expect-error: a virtual function needs `self`
+class A { virtual fn f() { } }
+fn main() { }

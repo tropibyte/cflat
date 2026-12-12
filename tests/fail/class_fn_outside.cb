@@ -1,0 +1,13 @@
+// expect-error: the functions of a class are written inside it
+class Account {
+    balance: i64 = 0,
+public:
+    const id: i32,
+    immutable owner: str = "nobody",
+    note: str = "",
+    fn put(self, n: i64) { self.balance += n; }
+    protected fn inside(self) {}
+    private fn deep(self) {}
+}
+fn Account.more(self) { }
+fn main() { }

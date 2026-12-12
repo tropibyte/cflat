@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>C♭ in a web page</title>
+<style>
+  :root { --ink: #1d2733; --soft: #5b6877; --line: #d8dee6; --paper: #fff; --back: #f4f6f9; --accent: #2b5fd9; --code: #f0f3f8; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink: #e6ebf2; --soft: #9aa7b6; --line: #313b48; --paper: #1b222c; --back: #12171e; --accent: #7da2ff; --code: #232c38; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--back); color: var(--ink); font: 16px/1.55 system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 30px; margin: 0 0 4px; }
+  h2 { font-size: 19px; margin: 0 0 10px; }
+  p { margin: 0 0 12px; }
+  .lead { color: var(--soft); margin-bottom: 28px; max-width: 62ch; }
+  section { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 24px; background: var(--paper);
+            border: 1px solid var(--line); border-radius: 8px; padding: 20px; margin-bottom: 20px; }
+  @media (max-width: 760px) { section { grid-template-columns: minmax(0, 1fr); } }
+  pre, textarea { margin: 0; padding: 14px; background: var(--code); color: var(--ink); border: 0; border-radius: 6px;
+                  font: 13.5px/1.5 ui-monospace, Consolas, monospace; overflow: auto; tab-size: 4; }
+  textarea { width: 100%; min-height: 250px; resize: vertical; }
+  button, input { font: inherit; color: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); }
+  button { cursor: pointer; border-color: var(--accent); color: var(--accent); }
+  button:hover { background: var(--accent); color: var(--paper); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  input { max-width: 100%; }
+  canvas { width: 100%; background: var(--code); border-radius: 6px; cursor: crosshair; display: block; }
+  output { display: block; margin-top: 12px; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+  ul { margin: 12px 0 0; padding-left: 20px; }
+  code { background: var(--code); padding: 1px 5px; border-radius: 4px; font-size: 0.92em; }
+  .wide { grid-column: 1 / -1; }
+</style>
+<script src="cflat.js"></script>
+</head>
+<body>
+<main>
+<h1>C♭ in a web page</h1>
+<p class="lead">The scripts on this page are written in C♭, in <code>&lt;script type="text/cflat"&gt;</code> tags.
+The code you see next to each example is the code that runs it.</p>
+
+<section>
+  <div>
+    <h2>A button</h2>
+    <p>A <code>pub fn</code> is a function of the page, so <code>onclick</code> can call it.</p>
+    <button id="plus" onclick="add(1)">Add 1</button>
+    <button id="plus10" onclick="add(10)">Add 10</button>
+    <output id="total">0 so far</output>
+  </div>
+  <pre data-source="counter"></pre>
+</section>
+<script type="text/cflat" name="counter">
+import page;
+
+var total: i32 = 0;
+
+pub fn add(n: i32) {
+    total += n;
+    page.print_into("#total");
+    println("{} so far", total);
+}
+</script>
+
+<section>
+  <div>
+    <h2>Text as you type</h2>
+    <label for="celsius">Degrees Celsius</label><br>
+    <input id="celsius" value="21.5" inputmode="decimal" autocomplete="off">
+    <output id="fahrenheit"></output>
+  </div>
+  <pre data-source="temperature"></pre>
+</section>
+<script type="text/cflat" name="temperature">
+import page;
+
+// main runs when the page is ready
+fn main() {
+    page.on("#celsius", "input", convert);
+    convert();
+}
+
+fn convert() {
+    let c = page.number("#celsius");
+    page.print_into("#fahrenheit");
+    if c != c { println("that isn't a number"); return; }
+    println("{.1} degrees Fahrenheit", c * 9.0 / 5.0 + 32.0);
+}
+</script>
+
+<section>
+  <div>
+    <h2>A list</h2>
+    <input id="item" placeholder="Something to do" aria-label="Something to do" autocomplete="off">
+    <button id="additem" onclick="add_item()">Add</button>
+    <ul id="items"></ul>
+    <output id="count"></output>
+  </div>
+  <pre data-source="todo"></pre>
+</section>
+<script type="text/cflat" name="todo">
+import page;
+
+fn main() { page.on("#item", "keydown", on_key); }
+
+fn on_key() { if page.key() == "Enter" { add_item(); } }
+
+pub fn add_item() {
+    let text = page.value("#item");
+    if text.len == 0 { return; }
+    page.add("#items", "li", text);
+    page.set_value("#item", "");
+    page.focus("#item");
+    page.print_into("#count");
+    println("{} on the list", page.count("#items li"));
+}
+</script>
+
+<section>
+  <div>
+    <h2>Drawing</h2>
+    <p>Click to push the balls away.</p>
+    <canvas id="stage" width="480" height="300"></canvas>
+  </div>
+  <pre data-source="balls"></pre>
+</section>
+<script type="text/cflat" name="balls">
+import page;
+import canvas;
+extern "math.h" fn sqrt(x: f64) -> f64;
+
+struct Ball { x: f64, y: f64, dx: f64, dy: f64, r: f64 }
+const COLORS: [4]str = ["#2b5fd9", "#d9822b", "#2f9e6e", "#c2417c"];
+var balls: [12]Ball = zero;
+
+fn main() {
+    for i in 0..balls.len {
+        balls[i] = Ball{
+            x: 30.0 + 35.0 * i as f64, y: 60.0 + page.random() * 150.0,
+            dx: page.random() * 4.0 - 2.0, dy: page.random() * 4.0 - 2.0,
+            r: 8.0 + page.random() * 12.0,
+        };
+    }
+    page.on("#stage", "click", push);
+    page.every_frame(step);
+}
+
+fn Ball.move(self: *Ball, w: f64, h: f64) {
+    self.x += self.dx;
+    self.y += self.dy;
+    if self.x < self.r { self.x = self.r; self.dx = -self.dx; }
+    if self.y < self.r { self.y = self.r; self.dy = -self.dy; }
+    if self.x > w - self.r { self.x = w - self.r; self.dx = -self.dx; }
+    if self.y > h - self.r { self.y = h - self.r; self.dy = -self.dy; }
+}
+
+fn step() {
+    canvas.use("#stage");
+    canvas.clear();
+    for i in 0..balls.len {
+        balls[i].move(canvas.width(), canvas.height());
+        let b = balls[i];
+        canvas.color(COLORS[i % COLORS.len]);
+        canvas.circle(b.x, b.y, b.r);
+    }
+}
+
+fn push() {
+    canvas.use("#stage");
+    for i in 0..balls.len {
+        let b = &balls[i];
+        let x = b.x - canvas.mouse_x();
+        let y = b.y - canvas.mouse_y();
+        let far = sqrt(x * x + y * y) + 1.0;
+        b.dx += x / far * 300.0 / (far + 40.0);
+        b.dy += y / far * 300.0 / (far + 40.0);
+    }
+}
+</script>
+
+<section>
+  <div class="wide">
+    <h2>Try it</h2>
+    <p>This is the whole language: the same checks and the same messages as on your own computer.</p>
+    <textarea id="source" spellcheck="false" aria-label="C♭ program">enum Shape { Circle(r: f64), Rect(w: f64, h: f64) }
+
+fn area(s: Shape) -> f64 {
+    match s {
+        Circle(r) => return 3.141592653589793 * r * r;
+        Rect(w, h) => return w * h;
+    }
+}
+
+fn main() {
+    let shapes = [Shape.Circle(1.0), Shape.Rect(3.0, 4.0)];
+    for s in shapes { println("{} has area {.2}", s, area(s)); }
+
+    var n: u8 = 250;
+    loop { println("{}", n); n += 1; }      // what happens after 255?
+}
+</textarea>
+    <p style="margin-top:12px"><button id="run">Run</button></p>
+    <pre id="result" aria-live="polite">Press Run.</pre>
+  </div>
+</section>
+</main>
+<script>
+// The only JavaScript here: it shows the scripts' source, and runs the program from the text box.
+for (const pre of document.querySelectorAll('pre[data-source]')) {
+    pre.textContent = document.querySelector(`script[name="${pre.dataset.source}"]`).textContent.trim();
+}
+document.getElementById('run').addEventListener('click', async () => {
+    let out = '';
+    const program = await cflat.Program.create({ output: t => { if (out.length < 100000) out += t; } });
+    program.setLimit(2e8);
+    try {
+        program.load('program', document.getElementById('source').value);
+        if (!program.has('main')) throw new Error('the program needs a `fn main`');
+        const code = program.main(['program']);
+        if (code) out += `(exit code ${code})`;
+    } catch (e) {
+        out += (e.status === 'error' ? 'error: ' : '') + e.message;
+    }
+    document.getElementById('result').textContent = out || '(it printed nothing)';
+});
+</script>
+</body>
+</html>

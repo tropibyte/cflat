@@ -1,0 +1,11 @@
+// expect-error: access denied: `color` of a `Door` can only be changed by `Door` and `Painter`
+class Door {
+    friend Locksmith;
+    lock: i32 = 7,
+    mutable(Painter) coat: i32 = 1,
+public:
+    mutable(Painter) color: str,
+}
+class Locksmith { }
+class Painter { }
+fn main() { var d = new Door{color: "red"}; d.color = "blue"; }

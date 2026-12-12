@@ -1,0 +1,4 @@
+// expect-panic: stack overflow
+fn even(n: i64) -> i64 { if n == 0 { return 1; } return odd(n + 1) + 1; }
+fn odd(n: i64) -> i64 { if n == 0 { return 0; } return even(n + 1) + 1; }
+fn main() { println("{}", odd(1)); }

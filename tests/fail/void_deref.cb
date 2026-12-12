@@ -1,0 +1,2 @@
+// expect-error: a *void can't be followed
+fn main() { let p = 0 as *void; *p = zero; }

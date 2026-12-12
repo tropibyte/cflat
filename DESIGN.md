@@ -26,9 +26,8 @@ does what its source says, or stops with `panic at file.cb:line: why`.** Concret
 - every variable, field and allocation starts with a value; `zero` and `alloc` give all-zero bits
 - wrapping is something you ask for, with `+% -% *%`, never something that just happens
 
-The same project had a second rule worth taking: **left-to-right evaluation**. v0 does it for
-`print`/`println`/`panic` (all values are computed before anything is printed); ordinary calls still inherit
-C's unspecified order, and fixing that is a roadmap item.
+The same project had a second rule worth taking: **left-to-right evaluation**. `cbc` does it everywhere (SPEC
+E-16): where C's order could be noticed, operands go into temporaries first.
 
 ## 3. What "flat" means
 
@@ -101,13 +100,13 @@ C♭ compiles to C, so it reaches the browser the same way C does: `clang --targ
 or Emscripten. That suits the work you already do in Wasm, like the crash-dump viewer's parsers and the
 puzzle generator's geometry: C♭ for the compute core, TypeScript for the page. C♭ isn't trying to replace
 TypeScript for DOM work. Roadmap: an `extern "js"` form that becomes a Wasm import, and slices that cross
-the boundary as pointer and length. Not built or tested yet.
+the boundary as pointer and length. Section 19 has what exists now:
+the interpreter in a page. Compiling C♭ itself to WebAssembly, for speed, is still to do.
 
 ## 8. Windows
 
-- **Works now (compile-checked):** every example and runtime test cross-compiles for x64 Windows with MinGW
-  gcc, warning-free with `-Wall -Wextra`. Use `--cc clang` or `--cc gcc` (MinGW). The binaries haven't run
-  on Windows yet; the Wine in the build container was broken.
+- **Works now:** every example and test passes as an x64 Windows program built with MinGW gcc and run under
+  Wine, the Win32 example included. Use `--cc clang` or `--cc gcc` (MinGW).
 - **Win32 interop:** `extern "windows.h" fn MessageBoxW(...)` plus `w"..."` UTF-16 literals for the `...W`
   functions and `c"..."` for the `...A` ones. See `examples/windows/hello_win32.cb`. Handles are `*void`
   for now.
@@ -125,7 +124,7 @@ position, so `cbc check --json` is a small step, and hover, go-to-definition and
 
 ## 10. A native backend: C♭ makes its own EXEs
 
-Decided: the no-interpreter rule stays, and C♭ should be able to compile to machine code and write
+Decided: compiled C♭ programs contain no interpreter (section 19 adds one beside the compiler), and C♭ should be able to compile to machine code and write
 executables itself. Today `cbc` already produces native binaries with no interpreter inside, but it gets
 there by writing C and needs gcc or clang installed.
 
@@ -247,9 +246,9 @@ Decided:
   cross into C; only unmanaged ones do.
 - **Plain `*T` from `&x`** stays, as a borrow of a local or a field.
 
-- **The mechanism is `managed_ptr`'s, under the hood.** C♭'s default allocation uses the same table as the
-  `managed_ptr` C++ project: object address to the addresses of every reference, each nulled when the
-  object is freed. C♭ programs never name it; there is no `managed_ptr` type in the language. The C++ class
+- **The behavior is `managed_ptr`'s; the mechanism is a count inside the object** (SPEC K-9 to K-14). `free` marks the object as ended,
+  and its memory goes with the last reference. The table that `managed_ptr` began with, of the addresses of every
+  reference, would have to be kept up to date whenever a struct or an array is copied. C♭ programs never name it; there is no `managed_ptr` type in the language. The C++ class
   is a separate library for C++ programs. (Measured there: dereferencing costs nothing extra, and copies
   cost a lock and a lookup.)
 
@@ -302,28 +301,26 @@ the reference every other engine is compared against.
 
 ### Phase 1: flawless on top of gcc
 
-1. Left-to-right evaluation everywhere (hoist call arguments and struct fields into temporaries); this
-   also removes most statement expressions, which is the MSVC work.
+1. Left-to-right evaluation everywhere: **done**, with temporaries inside statement expressions. Lowering those
+   to ordinary statements is still to do, and is the MSVC work.
 2. Optional pointers `?*T` with `if let p = maybe { }`, replacing `0 as *void`.
    Then `i128`/`u128` (with `long long` as its other name), and `i256`/`i512` with their own arithmetic
    (section 17).
-3. Function values and `export fn`, then the C♭ tsrvd `echo` plugin.
+3. Function values (**done**, section 20) and `export fn`, then the C♭ tsrvd `echo` plugin.
 4. `extern winapi` and `extern "name.dll"`, sharing CSHW's table.
 5. The memory model: managed by default, `unmanaged`, `new` (section 16). It settles SPEC open issue 1.
 6. A small standard library (list, map, string builder, processes and pipes), then C♭ in Tarocco.
 7. `cbc check --json` and a language server.
 8. Generics, kept small: generic functions and structs over types, no traits at first.
 
-Decided: the compiler stays in Python through this phase and moves to C++ late, as the last step
-before phase 2. The language itself is still being developed, and changes are quick to make in Python.
-The move has to come before phase 2, since the native backend borrows Tarocco's C++ code generators;
-the tests and SPEC.md check the port.
+Revised: the Python compiler was written to prototype the language quickly, and the move to C++ now starts with the
+library of section 19. Until the C++ version can do everything `cbc.py` does, `cbc.py` is the reference it is checked against.
 
 ### The gate
 
 A proposal for what "flawlessly" means, so the gate can be checked and not argued:
 
-- every rule in SPEC.md has a test (17 do not yet), and SPEC section 16 has no open issue left that is
+- every rule in SPEC.md has a test (section 17 there lists the ones that do not yet), and SPEC section 16 has no open issue left that is
   not explicitly accepted;
 - all tests pass on Windows (clang and MinGW) and on Linux (gcc and clang), with the generated C free
   of warnings;
@@ -341,3 +338,140 @@ First, port `cbc` from Python to C++, still producing C, and pass the gate again
     three must agree.
 11. `extern "js"` and a Wasm target.
 12. Rewrite `cbc` in C♭.
+
+## 19. The library: C♭ inside other programs
+
+Decided: the checker and an interpreter go into a **library in C++ with a plain C interface**, so that C♭ can live inside
+other programs. The first two are the HyperCard-style card program, which is C++, and HTML pages.
+
+| Command | What it does |
+|---|---|
+| `cbc prog.cb` | compiles |
+| `cbc run prog.cb` | compiles, then runs |
+| `cbi prog.cb` | interprets; a small program on top of the library, with no C compiler needed |
+
+- **Same program, same behavior.** Every test runs through `cbc` and `cbi`, and output, panics and exit codes must match.
+- **The interface** is a handful of C functions: load source, call a C♭ function, offer the host's functions to C♭, and
+  receive output and errors. A trap in an embedded program comes back to the host as an error; it must not end the host.
+- **HTML pages** use the library compiled to WebAssembly, and a small script that runs `<script type="text/cflat">`.
+  C♭ reaches the page through functions that JavaScript offers.
+
+The order:
+
+1. Split `cbc.py` into a checker, a typed tree and a C writer: **done**. `cflat/tree.py` is the contract: the C++
+   checker has to produce the same tree, and the interpreter runs it. Each Python file is the model for a C++ one.
+2. The library in C++: lexer, parser, checker, interpreter, then `cbi` on top: **done**, in `lib/`. The interpreter
+   compiles the tree to instructions of its own. Its pointers are (block, offset) pairs, checked at every use, so a
+   script can't harm its host.
+3. The WebAssembly build, the page script and a demo page: **done**, in `web/` and `lib/web/`. A `pub fn` is a function of
+   the page, and all the C♭ scripts of a page are modules of one program.
+4. The card program. `lib/examples/cards.cpp` stands in for it until then.
+5. The C writer in C++ as well. Then the Python version can retire.
+
+## 20. Making the language full
+
+The order, each step finished in the compiler, the interpreter and the web version, with tests and SPEC.md, before the next:
+
+1. **Functions in variables: done.** `let f: fn(i32) -> i32 = twice;`. They are plain functions. Ones that remember the
+   variables around them come after step 3, because what they remember needs managed memory.
+2. **Pointers that may be empty: done** (SPEC section 9a). `?*Node`, and the word is **`nullptr`**, because C♭ belongs to the C family.
+   `if p != nullptr { }` makes `p` usable inside, and forgetting the test is a compile error. Only pointers and functions
+   can be `nullptr`; a number that may be missing is `i32 ! E`, so that there is one way for each.
+3. **Managed memory: done, together with the first part of classes** (SPEC section 9b; `unmanaged` is still to come). No garbage collector, and nothing is on the heap unless the program says so. `new` gives
+   a counted reference, `free` ends the object at once and every other reference becomes `nullptr`, and `unmanaged` is
+   for memory nobody counts. An object has to stay while one of its methods runs, even if that frees it: `managed_ptr`
+   version 2 has `lock()` for this. An
+   assignment has to take the new reference before it lets go of the old one: `head = head.next` is the test.
+4. **Building text:** `format("{} clicks", n)` gives a text, with the rules of `println`.
+5. **Classes** (section 21). Done: fields, functions, who may use what, `new`, `free` and destructors; one parent, `virtual` and `override`,
+   and finding out what an object is with `match`. Next: `like` and `property`. This replaces "no classes" in section 3: what they have to do is set by the
+   Tarocco samples, which lean on classes, growable lists and maps.
+6. **Generics, kept small:** `List<i32>`, `Map<str, i32>`.
+7. **Small things:** `match` on text, constants in `match` and in array sizes.
+
+Targets: C is what `cbc` writes now, for gcc and clang. WebAssembly comes next, first through C and then written by the
+library itself, so that a page can compile its own scripts. Machine code after that (section 10). .NET is left out until
+there is a reason to use its libraries: a C# program can call a C♭ DLL once `export fn` exists.
+
+## 21. Classes, and `like`
+
+Decided, from a debate about `class Square : Rectangle, Rhombus`:
+
+- **A class object lives on the heap**, is made with `new`, and is counted (section 16). Variables refer to it; a `struct` is still
+  a value that is copied, with no parents.
+- **Polymorphism** with `virtual` and `override`, both written out, so that a misspelled override is a compile error.
+- **One parent gives a class its data and functions. Any number of classes can be named after `like`**: the class answers as each
+  of them, without carrying their fields.
+- **`like` is checked.** For every field of the pattern the class has a field of that name and type, or a `property`. It gets the
+  pattern's functions, which work on those answers. If two of them bring the same function, it has to write its own.
+
+```
+class Shape             { public: name: str,          virtual fn area(self) -> f64; }
+class Rectangle : Shape { public: w: f64, h: f64,     override fn area(self) -> f64 { return self.w * self.h; } }
+class Rhombus   : Shape {
+public:
+    side: f64,
+    angle: f64,                                       // a Rhombus can be given any angle
+    virtual fn skew(self, a: f64) { self.angle = a; }
+    override fn area(self) -> f64 { ... }
+}
+
+class Square : Shape like Rectangle, Rhombus {
+    const angle: f64 = 90.0,
+public:
+    side: f64,                                        // answers Rhombus.side too
+    property Rectangle.w = side;
+    property Rectangle.h = side;
+    property immutable Rhombus.angle = angle;         // whoever has a Square can read it, and not change it
+    override fn skew(self, a: f64) { panic("a Square can't be skewed"); }
+    override fn area(self) -> f64 { return Rectangle.area(self); }
+}
+```
+
+**A property is never just a value.** It names a field, or it has a getter and perhaps a setter, which are functions and can do what they need to:
+
+```
+property diagonal: f64 {                              // of the class itself
+    get { return self.side * 1.41421356; }
+    set(d) { self.side = d / 1.41421356; }
+}
+property Rhombus.angle { get { return 90.0; } }       // or as the answer for a pattern; no setter, so it can't be changed
+```
+
+The words before a property come in any order, as they do for a field: `immutable property Rhombus.angle = angle;` and
+`property immutable Rhombus.angle = angle;` are the same, and so is either with `public`. Both spellings need a test.
+
+A `Square` seen as a `Rectangle` stays a square: `r.w = 5.0` sets its `side` to 5, and `r.h = 6.0` after that sets it to 6. That may
+surprise, but it does no harm: it is a square the whole time. An `angle` of 35 degrees would break everything that makes it a square,
+so `Square` answers for it with `property immutable`. A plain `Rhombus` can still be given any angle.
+Several parents with data, as in C++, would give it a
+`w`, an `h` and a `side` that can disagree. (With a shared ancestor as the default they could be added; `like` covers what
+they were wanted for.)
+
+**Who may change a field, and who says so.** In its own class:
+
+| Field | From outside | In the class's own functions |
+|---|---|---|
+| plain | read and write | read and write |
+| `immutable` | read | read and write |
+| `const` | read | read; it is set once, by `new` |
+
+A class that is `like` a pattern can be stricter than the pattern, with `property immutable`, a property without a setter, or a field that is
+itself less open. Then `r.angle = 35.0` is "access denied: `Rhombus.angle` of a `Square` can't be changed". It is a compile error where the compiler sees that `r` is a `Square`. Where `r` is a `Rhombus` that may be one, only the running
+program knows, so it is a trap.
+
+- `&r.w` is `&` of the field that answers. If that may not be changed, or a getter answers, it is refused in the same way.
+- A function taken over from the pattern counts as the class's own, so it may change an `immutable` field, but never a `const` one or a property without
+  a setter. If it would, as `Rhombus.skew` does, the class has to `override` it, or it is a compile error. This is why `Square.angle` above is `const`: `immutable` alone
+  keeps others out, and not `skew`.
+
+**Whom a class trusts.** `friend Editor;` lets `Editor`'s functions use everything in the class. `mutable(Painter) color: str` does that
+for one field: others can read it, and `Painter` can change it. The name is from C++, where `mutable` means something else (a member that may change in a
+`const` object); the brackets keep the two apart. Done, see SPEC K-8.
+
+Cost: reading a field through a class that something is `like` has to find out who answers. `cbc` and the interpreter see the whole
+program, so other classes don't pay.
+
+Also decided: the dot, also in a `property`. Members of a `class` are private unless marked, as in C++, with `public`, `protected`
+and `private` for one member or, with a colon, for what follows. An object cleans up in its destructor, `~Window()`, which is
+always virtual: what ends is the whole object, whatever it was seen as.

@@ -1,0 +1,6 @@
+// expect-panic: stack overflow
+fn main() {
+    var a: [100000000]i64 = zero;
+    for i in 0..100000000 { a[i] = i; }
+    println("{}", a[5]);
+}

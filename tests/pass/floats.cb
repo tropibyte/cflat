@@ -1,0 +1,12 @@
+// floats.cb: SPEC B-3 and E-1: floats print the same everywhere, also when they are not numbers.
+fn div(a: f64, b: f64) -> f64 { return a / b; }
+fn half(x: f32) -> f32 { return x / 2.0; }
+fn main() {
+    println("{} {} {}", div(1.0, 0.0), div(-1.0, 0.0), div(0.0, 0.0));
+    println("{.2} {.2}", div(0.0, 0.0), div(1.0, 0.0));
+    let n = div(0.0, 0.0);
+    println("{} {} {}", n == n, n != n, n < n);
+    println("{} {} {} {}", 1e15, 1e14, 1e-5, 123456789.125);
+    println("{} {} {}", half(0.2), half(1.0e10), 16777217 as f32);
+    println("{} {.0} {.3}", -0.0, 2.5, 1.0005);
+}

@@ -1,0 +1,14 @@
+// expect-error: a `Control` can't be made: its function `area` has no body
+class Control {
+    secret: i32 = 0,
+    protected state: i32 = 0,
+public:
+    name: str,
+    immutable width: i32 = 10,
+    virtual fn draw(self) { println("{}", self.name); }
+    virtual fn area(self, scale: i32) -> i32;
+    fn hide(self) { self.state = 1; }
+    private fn inside(self) { }
+}
+class Button : Control { public: override fn area(self, scale: i32) -> i32 { return scale; } }
+fn main() { let c = new Control{name: "a"}; }

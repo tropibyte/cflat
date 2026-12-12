@@ -1,0 +1,7 @@
+// shapes.cb: loaded by index.html with src="shapes.cb"; it imports sizes.cb, which nothing on the page mentions.
+import sizes;
+pub struct Box { w: i32, h: i32 }
+pub fn Box.area(self) -> i32 { return self.w * self.h * sizes.scale(); }
+pub fn box_area(w: i32, h: i32) -> i32 { return Box{ w: w, h: h }.area(); }
+var uses = 0;
+pub fn use_it() -> i32 { uses += 1; return uses; }

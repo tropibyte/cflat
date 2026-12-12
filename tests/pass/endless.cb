@@ -1,0 +1,5 @@
+// expect-endless: 2
+// endless.cb: SPEC S-6: a loop ends when its condition says so, and this one never does. C compilers may
+// assume that every loop ends, and then delete it.
+fn spin(start: u32) -> u32 { var i = start; while i != 0 { i = i +% 2; } return i; }
+fn main() { let r = spin(1); }

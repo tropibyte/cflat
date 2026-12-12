@@ -1,0 +1,8 @@
+// expect-panic: this Door has ended
+class Door { public: open: bool = false }
+fn main() {
+    let a = new Door{};
+    let b = a;
+    free(a);
+    println("{}", b.open);
+}

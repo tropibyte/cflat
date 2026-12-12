@@ -1,0 +1,3 @@
+// expect-error: `Nobody` is not a class or a function
+class C { friend Nobody; }
+fn main() { }

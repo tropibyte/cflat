@@ -1,0 +1,4 @@
+// expect-error: `alloc` gives all-zero elements, which would make a fn() that is nullptr
+struct Node { value: i32, next: ?*Node }
+struct Button { label: str, action: fn() }
+fn main() { let bs = alloc(Button, 3); }
