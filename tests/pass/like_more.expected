@@ -1,0 +1,22 @@
+[page] Pt{x: 7, y: 5} 101 51
+mine
+102 20 page
+[page] Pt{x: 10, y: 6} 103 53
+sheet: [sheet] Pt{x: 5, y: 5} 101 51
+[control] Pt{x: 1, y: 2} 1 1
+[4, 0]
+-- replaced in mid-statement
+(second is gone)
+(first is gone)
+third
+(third is gone)
+(fourth is gone)
+fifth 15
+(fifth is gone)
+0
+-2
+21
+last later
+(sheet is gone)
+(page is gone)
+(renamed is gone)

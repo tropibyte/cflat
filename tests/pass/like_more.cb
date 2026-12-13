@@ -1,0 +1,56 @@
+// SPEC K-31 to K-36 across files, with friends, and in statements that replace what they use.
+import like_helper;
+class Base { protected: seen: i32 = 100, public: fn base(self) -> i32 { return self.seen; } }
+class Page : Base like like_helper.Control {
+    spot: like_helper.Pt = like_helper.Pt{x: 5, y: 5},
+    uses: i32 = 50,
+    fn count(self) { println("mine"); }                     // Control's own is private, so this is just another one
+public:
+    title: str,
+    items: []i32 = zero,
+    property like_helper.Control.text = title;
+    property like_helper.Control.at = spot;
+    fn peek(self) { self.look(); self.count(); }            // `look` is protected there, and a Page is a Control
+    ~Page() { println("({} is gone)", self.title); }
+}
+class Sheet : Page { public: override fn draw(self) { print("sheet: "); like_helper.Control.draw(self); } }
+
+var now: ?like_helper.Control = nullptr;
+fn current() -> like_helper.Control { let c = now; if c != nullptr { return c; } panic("none"); }
+fn swap(name: str) -> i32 { now = new Page{title: name, items: alloc(i32, 3)}; return 1; }
+fn get(fail: bool) -> i32 ! str { if fail { return err "failed"; } return 2; }
+fn tries(fail: bool) -> i32 ! str {
+    current().items[try get(fail) as usize] = swap("later") + try get(fail);
+    return current().items[0];
+}
+
+fn main() {
+    let p = new Page{title: "page", items: alloc(i32, 3)};
+    let s = new Sheet{title: "sheet"};
+    p.move_to(7);
+    p.right += 3;
+    like_helper.mover(p);
+    p.peek();
+    println("{} {} {}", p.base(), p.right, p.text);
+    let all: [3]like_helper.Control = [p, s, new like_helper.Control{}];
+    like_helper.draw_all(all[..]);
+    let c: like_helper.Control = p;
+    c.items[1] = 4;
+    c.items = c.items[1..];
+    println("{}", p.items);
+
+    println("-- replaced in mid-statement");
+    now = p;
+    swap("first");
+    current().items[swap("second") as usize] = swap("third");
+    println("{}", current().text);
+    current().right = swap("fourth") + 20;
+    current().right += swap("fifth");
+    println("{} {}", current().text, current().right);
+    println("{}", tries(false) catch -1);
+    println("{}", tries(true) catch -2);
+    while current().right < 20 { current().right += 2; }
+    println("{}", current().right);
+    defer current().text = "renamed";
+    defer println("last {}", current().text);
+}

@@ -1,0 +1,21 @@
+shape 4 Square{name: "shape", side: 2, nums: [1, 2, 3], next: nullptr, looks: 0, marks: [0, 0]}
+shape 4 Square{name: "shape", side: 2, nums: [1, 2, 3], next: nullptr, looks: 0, marks: [0, 0]}
+4 9 true
+shape 16 Square{name: "shape", side: 4, nums: [1, 2, 3], next: nullptr, looks: 1, marks: [0, 5]}
+shape 16 Square{name: "shape", side: 4, nums: [1, 2, 3], next: nullptr, looks: 1, marks: [0, 5]}
+Square{name: "shape", side: 4, nums: [1, 2, 3], next: nullptr, looks: 2, marks: [0, 10]} true
+true true true true
+32 [Square, Square, Shape]
+4 2
+1 2 3 
+[2, 3]
+Pair{a: Square, b: nullptr} true
+4 1
+shape 16 Square{name: "shape", side: 4, nums: [1, 2, 3], next: nullptr, looks: 2, marks: [0, 10]}
+Keeper{all: [nullptr, Square], last: Square}
+961
+5 25 9
+tile 25 Tile{n: 5, looks: 0, marks: [0, 0], next: nullptr, name: "tile"}
+tile 25 Tile{n: 5, looks: 0, marks: [0, 0], next: nullptr, name: "tile"}
+true
+true nullptr

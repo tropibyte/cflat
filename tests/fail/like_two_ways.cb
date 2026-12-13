@@ -1,0 +1,5 @@
+// expect-error: a `A` has a `w` as a `P` and another one as a `Q`
+class P { public: w: i32 = 1 }
+class Q { public: w: i32 = 1 }
+class A like P, Q { public: a: i32 = 1, b: i32 = 2, property P.w = a; property Q.w = b; }
+fn main() { let a = new A{}; println("{}", a.w); }

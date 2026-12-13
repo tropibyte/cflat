@@ -1,0 +1,3 @@
+// expect-error: a `const` field never changes, so `final` adds nothing
+class A { public: final const x: i32 = 0 }
+fn main() { }

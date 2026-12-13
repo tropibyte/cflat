@@ -1,0 +1,2 @@
+// expect-error: free takes an object, a slice from alloc, or a rawptr from malloc, found *i32
+fn main() { let p = reinterpret(*i32, malloc(4)); free(p); }

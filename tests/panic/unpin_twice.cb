@@ -1,0 +1,3 @@
+// expect-panic: unpin: this isn't pinned
+class Page { }
+fn main() { let p = new Page{}; let t = pin(p); unpin(t); unpin(t); }

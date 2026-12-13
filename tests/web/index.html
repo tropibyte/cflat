@@ -16,7 +16,7 @@ window.seen = [];
 const errors = [];
 cflat.onerror = e => errors.push(e.message);
 cflat.provide('app', 'pub extern fn note(text: str); pub extern fn add(a: i32, b: f64) -> f64; pub extern fn fail(); pub extern fn back(n: i32) -> i32; pub extern fn bad() -> u8;\n' +
-    'pub extern fn sum(xs: []i32) -> i32; pub extern fn word() -> str; pub extern fn big() -> u64; ' +
+    'pub extern fn sum(xs: const []i32) -> i32; pub extern fn word() -> str; pub extern fn big() -> u64; ' +
     'pub extern fn keep(f: fn(i32, str) -> i32); pub extern fn with(f: fn(fn(i32) -> i32, []i32) -> i32) -> i32; pub extern fn pass(f: fn(i32) -> i32) -> fn(i32) -> i32;', {
     keep: f => { window.keptFunction = f; },
     with: f => f(n => n, [1]),
@@ -188,6 +188,27 @@ pub fn also_shared() -> i32 { return shapes.use_it() * 100; }
     await wait(400);
     same('every and cancel', tick_count(), 3);
     check('after', seen.includes('later'), seen);
+    const g = await cflat.Program.create();
+    g.addModule('box', 'pub class Box<T> { data: []T = zero, public: immutable len: usize = 0, const fn items(self) -> const []T { return self.data[..self.len]; }\n' +
+        'fn add(self, x: T) { if self.len == self.data.len { let d = alloc(T, self.len * 2 + 1); for i, o in self.data { d[i] = o; } self.data = d; } self.data[self.len] = x; self.len += 1; } }');
+    g.load('generic', 'import box;\nclass P { public: name: str, fn copy(self) -> P { return self.clone(); } }\nfn most<T>(xs: const []T) -> T { var m = xs[0]; for x in xs { if x > m { m = x; } } return m; }\n' +
+        'pub fn biggest(xs: const []f64) -> f64 { return most(xs); }\npub fn names(n: i32) -> str { let b = new box.Box<P>{}; for i in 0..n { b.add(new P{name: format("p{}", i)}); }\n' +
+        'var s = ""; for p in b.items() { s = format("{}{} ", s, p.copy().name); } return s; }\npub fn ints() -> const []i32 { let b = new box.Box<i32>{}; b.add(4); b.add(5); return b.items(); }');
+    same('generics and format', g.call('names', 3), 'p0 p1 p2 ');
+    same('an array goes to a `const []f64`', g.call('biggest', [1.5, 7, 3]), 7);
+    const ints = g.call('ints');
+    check('and a `const []i32` comes back', ints instanceof Int32Array && ints.join() === '4,5', ints);
+    const start = g.x.memory.buffer.byteLength;
+    for (let i = 0; i < 3000; i++) g.call('names', 30);
+    check('texts and objects are let go of', g.x.memory.buffer.byteLength - start < 3e6, g.x.memory.buffer.byteLength - start);
+    const held = [];
+    const q = await cflat.Program.create();
+    q.provide('host', 'pub extern fn store(p: rawptr); pub extern fn fetch() -> ?rawptr;', { store: t => { held[0] = t; }, fetch: () => held[0] });
+    q.load('tickets', 'import host; class Job { public: n: i32 = 5 } var kept: ?Job = nullptr;\n' +
+        'fn lend() { let j = new Job{}; kept = j; host.store(j as rawptr); } fn drop() { kept = nullptr; } fn give() { host.store(pin(new Job{n: 6})); }\n' +
+        'fn take() { unpin(host.fetch()); } fn look() -> i32 { let j = host.fetch() as ?Job; if j != nullptr { return j.n; } return -1; }');
+    const looks = ['', 'lend', 'drop', 'give', 'take'].map(f => { if (f) q.call(f); return q.call('look'); });
+    same('a rawptr goes to JavaScript and back', looks.join(' '), '-1 5 -1 6 -1');
     check('every_frame', frame_count() > 2, frame_count());
     same('a timer that panics stops', errors.filter(e => e.includes('assertion failed')).length, 1);
     const p = await cflat.Program.create();

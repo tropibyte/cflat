@@ -1,0 +1,3 @@
+// expect-error: C's `void*` is `rawptr` in C♭
+extern fn f(p: *void);
+fn main() { }

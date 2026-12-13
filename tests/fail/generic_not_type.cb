@@ -1,0 +1,3 @@
+// expect-error: this isn't a class
+fn f<T>(x: T) { let y = new T{}; }
+fn main() { f(1); }

@@ -1,0 +1,4 @@
+// expect-error: `P.set_w` changes `w`, and `P.w` of a `A` can't be changed
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { public: const w: i32 = 2 }
+fn main() { }

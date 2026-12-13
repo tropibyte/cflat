@@ -1,0 +1,103 @@
+// SPEC G-4 to G-9: generics.
+struct Pair<A, B> { first: A, second: B }
+fn Pair.swap(self) -> Pair<B, A> { return Pair<B, A>{first: self.second, second: self.first}; }
+fn Pair.set(self: *Pair<A, B>, a: A) { self.first = a; }
+fn Pair.of(a: A, b: B) -> Pair<A, B> { return Pair<A, B>{first: a, second: b}; }
+fn Pair.with<C>(self, c: C) -> Pair<Pair<A, B>, C> { return Pair<Pair<A, B>, C>{first: self, second: c}; }
+enum Maybe<T> { Some(value: T), None }
+fn Maybe.or(self, other: T) -> T { match self { Some(v) => { return v; } None => { return other; } } }
+enum Color { Red, Green }
+struct Grid<T> { cells: [4]T, rows: [][2]T }
+
+class Node<T> {
+    friend peek, Friend;
+    secret: T,
+public:
+    next: ?Node<T> = nullptr,
+    const made: i32 = 3,
+    mutable looks: i32 = 0,
+    final immutable tag: str = "n",
+    property value: T { const get { self.looks += 1; return self.secret; } set(v) { self.secret = v; } }
+    property again = secret;
+    fn of(x: T) -> Node<T> { return new Node<T>{secret: x}; }
+    fn self_of(x: T) -> Node { return new Node{secret: x}; }                          // its own name is itself
+    const fn change<U>(self, f: fn(T) -> U) -> Node<U> { return new Node<U>{secret: f(self.secret)}; }     // private, but its own kind
+    const fn me(self) -> const Node<T> { return self; }
+    fn push(self, x: T) -> Node<T> { let n = Node<T>.of(x); n.next = self; return n; }
+    ~Node() { print("~{} ", self.secret); }
+    clone(from) { self.next = nullptr; }
+}
+class Friend { public fn look(self, n: Node<str>) -> str { return n.secret; } }
+class Holder { public: nodes: ?Node<Color> = nullptr, fn first<T>(self, xs: const []T) -> T { return xs[0]; } }
+class Box<T> { data: []T = zero, public: n: usize = 0, fn make(self, k: usize) { self.data = alloc(T, k); self.n = k; } fn get(self, i: usize) -> T { return self.data[i]; } fn clear(self) { self.data[0] = zero; } }
+var global: Pair<i32, str> = Pair<i32, str>{first: 1, second: "g"};
+var list: ?Node<i32> = nullptr;
+
+fn peek<T>(n: Node<T>) -> T { return n.secret; }
+fn same<T>(a: T, b: T) -> bool { return a == b; }
+fn size<T>() -> usize { return sizeof(T); }
+fn none<T>() -> Maybe<T> { return Maybe<T>.None; }
+fn find<T>(xs: const []T, x: T) -> Maybe<usize> { for i, y in xs { if y == x { return Maybe<usize>.Some(i); } } return none<usize>(); }
+fn apply<A, B>(x: A, f: fn(A) -> B) -> B { return f(x); }
+fn twice<T>(x: T, f: fn(T) -> T) -> T { return apply(apply(x, f), f); }
+fn unwrap<T>(p: ?T, other: T) -> T { if p != nullptr { return p; } return other; }
+fn first_of<T>(p: const *T) -> T { return *p; }
+fn or_err<T>(r: T ! str, d: T) -> T { return r catch d; }
+fn count<T>(n: ?Node<T>) -> i32 { var k = 0; var at = n; while at != nullptr { k += 1; at = at.next; } return k; }
+fn many<T>(x: T, n: i32) -> i32 { if n == 0 { return 0; } return many(x, n - 1) + 1; }
+fn inc(n: i32) -> i32 { return n + 1; }
+fn half(n: i32) -> f64 { return n as f64 / 2.0; }
+fn name(c: Color) -> str { match c { Red => { return "red"; } Green => { return "green"; } } }
+fn give(ok: bool) -> i32 ! str { if ok { return 5; } return err "no"; }
+
+fn main() {
+    var p = Pair<i32, str>.of(1, "one");
+    p.set(2);
+    println("{} {} {}", p, p.swap(), p.with(1.5).first.second);
+    global.first += 1;
+    println("{}", global);
+    println("{} {}", Maybe<i32>.Some(3).or(4), none<str>().or("x"));
+    let words = ["a", "b"];
+    match find(words[..], "b") { Some(i) => println("at {}", i); None => println("nowhere"); }
+    println("{} {} {}", same(1, 2), same("a", "a"), same(Color.Red, Color.Red));
+    println("{} {} {}", size<u8>(), size<Pair<u8, u8>>(), size<[3]i64>());
+    let g = Grid<i32>{cells: [1, 2, 3, 4], rows: zero};
+    println("{} {}", g.cells[3], g.rows.len);
+    println("{} {} {}", apply(3, half), twice(3, inc), twice(1.5, f64_inc));
+    let a: i64 = 5;
+    println("{} {}", largest(a, 7), largest(7, a));                  // a literal is what the others want
+    println("{} {} {}", or_err(give(true), 1), or_err(give(false), 1), first_of(&a));
+
+    let n = Node<i32>.of(7);
+    println("{} {} {} {}", n.value, n.again, peek(n), n.looks);
+    n.value = 8;
+    let m = n.change(half);
+    println("{} {}", m.value, n.me().made);
+    list = n.push(9).push(10);
+    println("{}", count(list));
+    let c = n.clone();
+    c.value = 20;
+    println("{} {}", n.value, Node<i32>.self_of(1).value);
+    println("{}", new Friend{}.look(Node<str>.of("hidden")));
+    let h = new Holder{nodes: Node<Color>.of(Color.Green)};
+    let hn = h.nodes;
+    if hn != nullptr { println("{} {}", name(hn.value), h.first(words[..])); }
+    println("{}", unwrap(hn, Node<Color>.of(Color.Red)) == hn);
+    let b = new Box<Node<i32>>{};
+    b.make(2);
+    println("{}", b.get(0) == nullptr);                              // never set: as one that has ended
+    b.clear();
+    let deep = new Box<Box<Pair<i32, Maybe<str>>>>{};
+    deep.make(1);
+    println("{} {}", deep.n, many("x", 50));
+    let f: fn(i32, i32) -> bool = same<i32>;
+    println("{} {}", f(1, 1), same<i64>(1, 1));
+    let x = 1; let y = 2; let z = 3;
+    println("{} {}", x < y, (x < y) == (z > y));                     // and `<` still compares
+    if x as i64 < a { println("less"); }
+    list = nullptr;
+    println("");
+    println("end");
+}
+fn f64_inc(x: f64) -> f64 { return x + 1.0; }
+fn largest<T>(a: T, b: T) -> T { if a > b { return a; } return b; }

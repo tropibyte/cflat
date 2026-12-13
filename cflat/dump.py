@@ -15,18 +15,18 @@ def path(d):
 
 def type_(t):
     if isinstance(t, PtrT):
-        return '*' + type_(t.elem)
+        return ('const ' if t.ro else '') + '*' + type_(t.elem)
     if isinstance(t, OptT):
         return '?' + type_(t.elem)
     if isinstance(t, SliceT):
-        return '[]' + type_(t.elem)
+        return ('const ' if t.ro else '') + '[]' + type_(t.elem)
     if isinstance(t, ArrT):
         return f'[{t.n}]{type_(t.elem)}'
     if isinstance(t, FnT):
         return f"fn({','.join(type_(p) for p in t.params)})" + ('' if t.ret == VOID else '->' + type_(t.ret))
     if isinstance(t, ResT):
         return f'({type_(t.val)}!{type_(t.err)})'
-    return path(t.decl) if isinstance(t, NamedT) else tstr(t)
+    return ('const ' if t.ro else '') + path(t.decl) if isinstance(t, NamedT) else tstr(t)
 
 
 class Dumper:
@@ -69,12 +69,21 @@ class Dumper:
         elif k in ('Field', 'ObjField'):
             self.kids([e.base if k == 'Field' else e.obj])
             self.w(' ' + e.name)
+        elif k == 'Answer':
+            self.kids([e.obj])
+            self.w(f' {e.what}' + ''.join(f" {path(c)}={'-' if n is None else n}" for c, n in e.table))
+        elif k == 'AsObject':
+            self.kids([e.value])
+            self.w(' ' + path(e.decl))
+        elif k == 'Ticket':
+            self.kids([e.obj])
+            self.w(' pin' if e.pin else '')
         elif k == 'FnRef':
             self.w(' ' + path(e.fn))
         elif k in ('Call', 'CallVirtual'):
             self.w(' ' + path(e.fn))
             self.kids(e.args)
-        elif k in ('Print', 'Panic'):
+        elif k in ('Print', 'Panic', 'Format'):
             for part in e.parts:
                 self.w(' ')
                 if isinstance(part, bytes):
@@ -87,7 +96,7 @@ class Dumper:
             self.kids([e.cond])
             self.w(' ' + quoted(e.text.encode()))
         elif k == 'Alloc':
-            self.w(' ' + type_(e.elem))
+            self.w((' ' if e.managed else ' unmanaged ') + type_(e.elem))
             self.kids([e.count])
         else:      # the fields in order, each an Expr, a list of them, or a plain value
             for name in e.fields:
@@ -192,7 +201,9 @@ def dump(program):
     for m in program.modules.values():
         for it in m.items:
             if it.kind == 'Class':
-                d.w('class ' + path(it) + (':' + path(it.parent) if it.parent else '') + ''.join(f' {f.name}={path(f)}' for f in it.slots) + ''.join(f' {n}:{type_(t)}' for n, t in it.rfields) + '\n')
+                d.w('class ' + path(it) + (':' + path(it.parent) if it.parent else '') + ''.join(f' like {path(c)}' for c in it.kinds if c not in it.line)
+                    + ''.join(f" {s}.{program.roots[s].name}={path(f) if f else '-'}" for s, f in it.slots.items())
+                    + ''.join(f' {n}:{type_(t)}' for n, t in it.rfields) + '\n')
             if it.kind == 'Struct':
                 d.w('struct ' + path(it) + ''.join(f' {n}:{type_(t)}' for n, t in it.rfields) + '\n')
             elif it.kind == 'Enum':

@@ -1,0 +1,4 @@
+// expect-error: the types of `P` are known in its functions
+struct P<T> { a: T }
+fn P<T>.get(self) -> T { return self.a; }
+fn main() { }

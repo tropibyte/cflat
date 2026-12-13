@@ -1,0 +1,4 @@
+// expect-error: class `A` has no field `w`
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { public: v: i32 = 1, property P.w = v; }
+fn main() { let a = new A{w: 3}; println("{}", a.v); }

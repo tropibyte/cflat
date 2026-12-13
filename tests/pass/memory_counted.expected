@@ -1,0 +1,62 @@
+have 2
+(a is gone)
+(b is gone)
+-- a view keeps all of it
+d
+(c is gone)
+(d is gone)
+after
+-- copies
+e still there
+(e is gone)
+(f is gone)
+-- in a struct, an enum, an array, an object
+h
+g j
+g
+(holder goes)
+(i is gone)
+(j is gone)
+(g is gone)
+(h is gone)
+-- error unions
+(f0 is gone)
+(f1 is gone)
+2
+(f0 is gone)
+(f1 is gone)
+-1
+-- a temporary lasts until its statement is done
+k 2
+(m is gone)
+(n is gone)
+(k is gone)
+(l is gone)
+(o is gone)
+(p is gone)
+-- replaced while it is being used
+old0
+(old0 is gone)
+(old1 is gone)
+loop new0
+loop new1
+(new0 is gone)
+(new1 is gone)
+loop done 0
+[9, 0, 0]
+sum 17
+[5, 0, 0]
+-- nested
+42 3
+-- free ends it now, once
+(q is gone)
+(r is gone)
+nullptr nullptr
+2
+-- a long list of memory needs no stack
+299999
+-- and a lot of it doesn't pile up
+20000000000
+end
+(last0 is gone)
+(last1 is gone)

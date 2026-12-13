@@ -1,0 +1,3 @@
+// expect-error: access denied: `w` of a `A` can't be changed
+class A { v: i32 = 1, public: immutable property w = v; }
+fn main() { let a = new A{}; a.w += 2; }

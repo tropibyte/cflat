@@ -22,6 +22,8 @@ import tempfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CBC = [sys.executable, os.path.join(ROOT, 'cbc.py')]
+sys.path.insert(0, ROOT)
+from cflat.web import find_zig        # noqa: E402
 
 
 def expectations(path):
@@ -102,6 +104,78 @@ def check(path, cc, cbi=None):
     return None
 
 
+# Four threads that use, copy and free the same objects and the same memory. Each has to end once.
+THREADS = """
+extern "pthread.h" fn pthread_create(t: *u64, attr: ?rawptr, f: fn(?rawptr) -> ?rawptr, arg: ?rawptr) -> i32;
+extern "pthread.h" fn pthread_join(t: u64, r: ?rawptr) -> i32;
+class Part { public: n: i32, ~Part() { println("part"); } }
+class Card { public: part: Part, ~Card() { println("card"); } }
+struct Both { card: ?Card, memory: []?Part }
+var cards: []?Card = zero;
+var memory: [][]?Part = zero;
+fn fib(n: i32) -> i32 { if n < 2 { return n; } return fib(n - 1) + fib(n - 2); }
+fn work(_: ?rawptr) -> ?rawptr {
+    let mine = cards;
+    let all = memory;
+    for i in 0..mine.len {
+        let b = Both{card: mine[i], memory: all[i][0..]};
+        for _ in 0..20 { let c = b; if c.memory.len != 1 { println("bad"); } }
+        free(mine[i]);
+        free(all[i]);
+        if b.card != nullptr { println("bad"); }
+    }
+    if fib(12) != 144 { println("bad"); }
+    return nullptr;
+}
+fn main() {
+    cards = alloc(?Card, 2000);
+    memory = alloc([]?Part, 2000);
+    for i in 0..cards.len {
+        cards[i] = new Card{part: new Part{n: 1}};
+        memory[i] = alloc(?Part, 1);
+        memory[i][0] = new Part{n: 2};
+    }
+    var t: [4]u64 = zero;
+    for i in 0..4 { assert(pthread_create(&t[i], nullptr, work, nullptr) == 0); }
+    for i in 0..4 { assert(pthread_join(t[i], nullptr) == 0); }
+}
+"""
+
+
+# Four threads that look objects up by their tickets, while another one ends them and makes new ones.
+TICKETS = """
+extern "pthread.h" fn pthread_create(t: *u64, attr: ?rawptr, f: fn(?rawptr) -> ?rawptr, arg: ?rawptr) -> i32;
+extern "pthread.h" fn pthread_join(t: u64, r: ?rawptr) -> i32;
+class Other { public: n: i32 = -1 }
+class Part { public: n: i32, twice: i32, ~Part() { self.n = -5; } }
+class Job { public: n: i32, ~Job() { println("job"); } }
+var tickets: [64]rawptr = [TICKETS_OF_NOTHING];
+fn look(_: ?rawptr) -> ?rawptr {
+    for round in 0..3000 { for i in 0..64 {
+        let t = tickets[i];
+        if t as ?Other != nullptr { println("bad"); }
+        let p = t as ?Part;
+        if p != nullptr { let q = p as rawptr; if q != t || p.twice != p.n * 2 && p.n != -5 { println("bad"); } }
+    } }
+    return nullptr;
+}
+fn run(data: ?rawptr) -> ?rawptr { let j = data as ?Job; unpin(data); if j == nullptr { println("bad"); } return nullptr; }
+fn main() {
+    var t: [4]u64 = zero;
+    for i in 0..4 { assert(pthread_create(&t[i], nullptr, look, nullptr) == 0); }
+    for round in 0..3000 { for i in 0..64 {
+        let p = new Part{n: round, twice: round * 2};
+        tickets[i] = p as rawptr;
+    } }
+    for i in 0..4 { assert(pthread_join(t[i], nullptr) == 0); }
+    for round in 0..100 {
+        for i in 0..4 { assert(pthread_create(&t[i], nullptr, run, pin(new Job{n: i})) == 0); }
+        for i in 0..4 { assert(pthread_join(t[i], nullptr) == 0); }
+    }
+}
+""".replace('TICKETS_OF_NOTHING', ', '.join(['reinterpret(rawptr, 8)'] * 64))
+
+
 def check_cli(cc):
     """(name, problem) for each thing the command line promises."""
     hello = os.path.join(ROOT, 'examples', 'hello.cb')
@@ -135,10 +209,34 @@ def check_cli(cc):
         yield want('byte order mark', run(['run', '--cc', cc, bom]), 0, 'bom')
         latin = source('latin.cb', 'fn main() { }\n// é', encoding='latin-1')
         yield want('source not in UTF-8', run(['c', latin]), 1, '', 'latin.cb:2:1: error: this file isn\'t valid UTF-8')
-        sort = source('sort.cb', 'extern "stdlib.h" fn qsort(base: *void, n: usize, size: usize, order: fn(*void, *void) -> i32);\n'
-                      'fn down(a: *void, b: *void) -> i32 { return *(b as *i32) - *(a as *i32); }\n'
-                      'fn main() { var xs = [3, 9, -2, 5]; qsort((&xs) as *void, 4, 4, down); println("{}", xs); }')
+        sort = source('sort.cb', 'extern "stdlib.h" fn qsort(base: rawptr, n: usize, size: usize, order: fn(rawptr, rawptr) -> i32);\n'
+                      'fn down(a: rawptr, b: rawptr) -> i32 { return *reinterpret(*i32, b) - *reinterpret(*i32, a); }\n'
+                      'fn main() { var xs = [3, 9, -2, 5]; qsort((&xs) as rawptr, 4, 4, down); println("{}", xs); }')
         yield want('a C function calls back', run(['run', '--cc', cc, sort]), 0, '[9, 5, 3, -2]')
+        dup = source('dup.cb', 'extern "string.h" fn strdup(s: *u8) -> ?rawptr; extern "stdlib.h" fn realloc(p: rawptr, n: usize) -> ?rawptr;\n'
+                     'fn main() { let p = strdup(c"hello"); if p != nullptr { println("{c}", *reinterpret(*u8, p)); } free(p);\n'
+                     'let m = malloc(4); *reinterpret(*u8, m) = 9; let q = realloc(m, 100); if q != nullptr { println("{}", *reinterpret(*u8, q)); } free(q); }')
+        yield want('memory from C, and C with memory from malloc', run(['run', '--cc', cc, dup]), 0, 'h\n9')
+        if os.name != 'nt':                        # SPEC K-27: any thread may keep, drop and free
+            threads = run(['run', '--cc', cc, source('threads.cb', THREADS)])
+            got = threads.stdout.count('card'), threads.stdout.count('part'), threads.stdout.count('bad'), threads.returncode
+            yield 'counts are right with threads', None if got == (2000, 4000, 0, 0) else f"got {got}\n{threads.stderr[-500:]}"
+            tickets = run(['run', '--cc', cc, source('tickets.cb', TICKETS)])
+            got = tickets.stdout.count('job'), tickets.stdout.count('bad'), tickets.returncode
+            yield 'tickets are right with threads', None if got == (400, 0, 0) else f"got {got}\n{tickets.stderr[-500:]}"
+        web = source('web.cb', 'import page;\nvar n = 0;\npub fn add(k: i32) -> str { n += k; return format("{} so far", n); }\nfn main() { println("main {}", page.count("p")); }')
+        out = os.path.join(d, 'web.js')
+        source('mine.js', 'let precious = 1;')
+        yield want('web keeps a file that it did not make', run(['web', web, '-o', os.path.join(d, 'mine.js')]), 1, '', "didn't make it")
+        yield want('web says what is wrong', run(['web', source('bad.cb', 'import page;\nfn main() { page.nothing(); }'), '-o', out]), 1, '', 'module `page` has no `nothing`')
+        if find_zig() and shutil.which('node'):
+            yield want('web', run(['web', web, '-o', out]), 0, 'KB')
+            p = subprocess.run(['node', '-e', f"require({out!r}).create({{ output: t => process.stdout.write(t), functions: {{ page: {{ count: () => 3n }} }} }})"
+                                ".then(p => { p.call('main'); p.call('add', 2); console.log(p.call('add', 40)); })"], capture_output=True, text=True)
+            yield 'and the program runs in JavaScript', None if p.stdout == 'main 3\n42 so far\n' else f"got {p}"
+            yield want('web writes over its own file', run(['web', web, '-o', out]), 0, 'KB')
+        else:
+            print('     (`cbc web` was not tested: it needs zig, from pip install ziglang, and node)')
         lost = source('lost.cb', 'extern "no_such.h" fn f();\nfn main() { f(); }')
         yield want('missing header', run(['run', '--cc', cc, lost]), 2, '', "can't find the header `no_such.h`")
         deep = source('deep.cb', 'fn main() { var x = 1; x = ' + ' + '.join(['x'] * 600)
@@ -152,7 +250,7 @@ def main():
     cc = sys.argv[sys.argv.index('--cc') + 1] if '--cc' in sys.argv else (
         os.environ.get('CC') or next((c for c in ('cc', 'gcc', 'clang') if shutil.which(c)), 'cc'))
     cases = sorted(glob.glob(os.path.join(ROOT, 'examples', '*.cb')))
-    cases += [os.path.join(ROOT, 'examples', 'modules', 'main.cb')]
+    cases += [os.path.join(ROOT, 'examples', 'modules', 'main.cb'), os.path.join(ROOT, 'examples', 'generics', 'main.cb')]
     cases += sorted(f for f in glob.glob(os.path.join(ROOT, 'tests', 'pass', '*.cb'))
                     if os.path.exists(os.path.splitext(f)[0] + '.expected') or expectations(f))
     cases += sorted(f for f in glob.glob(os.path.join(ROOT, 'tests', 'fail', '*.cb')) if expectations(f))

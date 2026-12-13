@@ -1,0 +1,4 @@
+// expect-error: the type of `P.w` is known already
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { property P.w: i32 { get { return 1; } } }
+fn main() { }

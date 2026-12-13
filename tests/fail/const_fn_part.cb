@@ -1,0 +1,4 @@
+// expect-error: `f` is `const`, so it can't change `Page.at`
+struct Pt { x: i32 }
+class Page { at: [2]Pt = [Pt{x: 1}, Pt{x: 2}], public const fn f(self) { self.at[1].x = 1; } }
+fn main() { }

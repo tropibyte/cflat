@@ -12,11 +12,13 @@ class Prim:
 @dataclass(frozen=True)
 class PtrT:
     elem: object
+    ro: bool = False  # `const *T`: what it points at can't be changed through it
 
 
 @dataclass(frozen=True)
 class SliceT:
     elem: object
+    ro: bool = False  # `const []T`: its elements can't be changed through it
 
 
 @dataclass(frozen=True)
@@ -33,7 +35,8 @@ class ResT:
 
 @dataclass(frozen=True)
 class NamedT:
-    decl: object      # Struct or Enum node, compared by identity
+    decl: object      # Struct, Enum or Class node, compared by identity
+    ro: bool = False  # `const Name`: a reference that the object can't be changed through. Only of a class
 
 
 @dataclass(frozen=True)
@@ -60,6 +63,7 @@ EXTERN_ALIAS_WHY = {
 # The types of literals that have not met a type yet (SPEC V-1, V-2). A finished typed tree has none of these.
 UINT, UFLOAT, NULLT = Prim('{integer}'), Prim('{float}'), Prim('{nullptr}')
 VOID, BOOL, STR = Prim('void'), Prim('bool'), Prim('str')
+RAW = PtrT(VOID)                      # `rawptr`: an address, or a ticket for an object, that says nothing of what is there
 I32, I64, U8, U16, U64, USIZE = Prim('i32'), Prim('i64'), Prim('u8'), Prim('u16'), Prim('u64'), Prim('usize')
 F32, F64 = Prim('f32'), Prim('f64')
 
@@ -98,18 +102,18 @@ def tstr(t):
     if isinstance(t, Prim):
         return {'{integer}': 'integer literal', '{float}': 'float literal', '{nullptr}': 'nullptr'}.get(t.name, t.name)
     if isinstance(t, PtrT):
-        return '*' + tstr(t.elem)
+        return 'rawptr' if t == RAW else ('const ' if t.ro else '') + '*' + tstr(t.elem)
     if isinstance(t, OptT):
         return '?' + tstr(t.elem)
     if isinstance(t, SliceT):
-        return '[]' + tstr(t.elem)
+        return ('const ' if t.ro else '') + '[]' + tstr(t.elem)
     if isinstance(t, ArrT):
         return f'[{t.n}]' + tstr(t.elem)
     if isinstance(t, ResT):
         return ('!' if t.val == VOID else tstr(t.val) + ' ! ') + tstr(t.err)
     if isinstance(t, FnT):
         return f"fn({', '.join(tstr(p) for p in t.params)})" + ('' if t.ret == VOID else ' -> ' + tstr(t.ret))
-    return t.decl.name
+    return ('const ' if t.ro else '') + t.decl.name
 
 
 def is_class(t):
@@ -122,16 +126,73 @@ def is_ref(t):
     return is_class(t) or (isinstance(t, OptT) and is_class(t.elem))
 
 
+def read_only(t):
+    """A `const Name`, or a `?const Name`."""
+    return is_ref(t) and (t.elem if isinstance(t, OptT) else t).ro
+
+
 def goes_up(f, t):
-    """Can a reference of type f be used as a t, because a child is also what its parents are, or because t may be nullptr?"""
+    """Can a reference of type f be used as a t, because a child is also what its parents are and what it
+    is like, or because t may be nullptr, or only reads? What only reads never becomes one that doesn't."""
     if not is_ref(f) or not is_ref(t) or (isinstance(f, OptT) and not isinstance(t, OptT)):
         return False
     f, t = (x.elem if isinstance(x, OptT) else x for x in (f, t))
-    return t.decl in f.decl.line
+    return t.decl in f.decl.kinds and (t.ro or not f.ro)
+
+
+def is_view(t):
+    """A slice or a text: a pointer, a length, and whose memory that is."""
+    return isinstance(t, SliceT) or t == STR
+
+
+def adds_const(f, t):
+    """Is t the same as f, but for promises to change less? They are the same values, so nothing has to be done to convert one.
+    What can be written to has to stay what it is: a `[]Page` is no `[]const Page`, or somebody could put a `const Page` into it."""
+    if f == t:
+        return True
+    if is_class(f) and is_class(t):
+        return f.decl is t.decl and t.ro
+    if isinstance(f, (PtrT, SliceT)) and type(f) is type(t):
+        return t.ro and adds_const(f.elem, t.elem)
+    if isinstance(f, OptT) and isinstance(t, OptT):
+        return adds_const(f.elem, t.elem)
+    if isinstance(f, ArrT) and isinstance(t, ArrT):
+        return f.n == t.n and adds_const(f.elem, t.elem)
+    if isinstance(f, FnT) and isinstance(t, FnT):            # it is given what t is given, and t's caller gets what it gives
+        return len(f.params) == len(t.params) and all(adds_const(b, a) for a, b in zip(f.params, t.params)) and adds_const(f.ret, t.ret)
+    return False
+
+
+def fits(f, t):
+    """The same, where t may also be one that can be nullptr."""
+    return adds_const(f, t) or (isinstance(t, OptT) and adds_const(f, t.elem))
+
+
+def bare(t):
+    """t without any `const`: what it is when the program runs."""
+    if isinstance(t, (PtrT, SliceT, OptT)):
+        return type(t)(bare(t.elem))
+    if isinstance(t, ArrT):
+        return ArrT(t.n, bare(t.elem))
+    if isinstance(t, ResT):
+        return ResT(bare(t.val), bare(t.err))
+    if isinstance(t, FnT):
+        return FnT(tuple(bare(p) for p in t.params), bare(t.ret))
+    return NamedT(t.decl) if isinstance(t, NamedT) else t
+
+
+class TEXTS:
+    """Does the program that is being written make texts when it runs? If it doesn't, there is nothing to count in a `str`."""
+    made = True
 
 
 def counted(t):
-    """Does a value of type t hold references to objects, itself or in a field, an element or a payload?"""
+    """Does a value of type t hold references that are counted, itself or in a field, an element or a payload? Those are
+    the ones to objects, and slices and texts: they refer to the memory from `alloc` or `format` that they are a view of, if there is any."""
+    if t == STR:
+        return TEXTS.made
+    if isinstance(t, SliceT):
+        return True
     if isinstance(t, (OptT, ArrT)):
         return counted(t.elem)
     if isinstance(t, ResT):

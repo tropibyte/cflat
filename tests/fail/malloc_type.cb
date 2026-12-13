@@ -1,0 +1,2 @@
+// expect-error: malloc takes a number of bytes: `malloc(64)`
+fn main() { let p = malloc(i32, 4); }

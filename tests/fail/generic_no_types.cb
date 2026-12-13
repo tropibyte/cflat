@@ -1,0 +1,4 @@
+// expect-error: `List` needs its types, as in `List<i32>`
+class List<T> { data: []T = zero, public: fn add(self, x: T) { } fn big(self, a: T, b: T) -> bool { return a > b; } }
+class Page { }
+fn main() { let l: List = new List<i32>{}; }

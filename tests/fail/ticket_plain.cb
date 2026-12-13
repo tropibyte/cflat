@@ -1,0 +1,4 @@
+// expect-error: can't cast rawptr to Page
+class Page { public n: i32 = 0 }
+fn f(p: rawptr) { let o = p as Page; }
+fn main() { }

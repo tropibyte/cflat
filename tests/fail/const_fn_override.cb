@@ -1,0 +1,4 @@
+// expect-error: `f` is `const` in `Page`, so what replaces it has to be `const` too
+class Page { public virtual const fn f(self) { } }
+class Leaf : Page { override fn f(self) { } }
+fn main() { }

@@ -1,22 +1,25 @@
 """The checker: from a syntax tree to the typed tree that tree.py describes, or a CompileError.
 
 Everything SPEC.md calls an error is found here. Nothing in this file knows how the program will be run."""
+import copy
 import math
 import os
 import re
+from dataclasses import replace
 
-from .syntax import CMP_OPS, SOURCES, CompileError, Node, Parser, lex
-from .tree import (AddrOf, Alloc, Arm, ArrayLit, Assert, Assign, Binary, Block, BoolLit, Break, Call, CallValue, CallVirtual, Cast,
-                   Catch, Continue, Defer, Deref, DoWhile, End, EnumLit, ExprStmt, Field, FloatLit, FnRef, ForEach, ForRange,
-                   Free, Function, GlobalRef, If, Index, IntLit, Known, Len, Let, Local, LocalRef, Logic, Loop, Match, New, Null,
+from .members import Members
+from .syntax import CMP_OPS, SOURCES, CompileError, Node, Parser, generic, lex
+from .tree import (AddrOf, Alloc, Arm, ArrayLit, AsObject, Assert, Assign, Binary, Block, BoolLit, Break, Call, CallValue, CallVirtual, Cast,
+                   Catch, Continue, Defer, Deref, DoWhile, End, EnumLit, ExprStmt, Field, FloatLit, FnRef, ForEach, ForRange, Format,
+                   Free, Function, GlobalRef, If, Index, IntLit, Known, Len, Let, Local, LocalRef, Logic, Loop, Malloc, Match, New, Null,
                    ObjField, Old, Panic,
-                   PanicStr, Print, Program, Return, SizeOf, SliceOf, SlicePtr, StrLit, StructLit, TextPtr, Try, Unary,
+                   PanicStr, Print, Program, Return, SizeOf, SliceOf, SlicePtr, StrLit, StructLit, TextPtr, Ticket, Try, Unary, Unpin,
                    While, Widen, Zero)
-from .types import (ALIASES, BOOL, EXTERN_ALIAS_WHY, F32, F64, I32, I64, INT_INFO, NULLT, PRIMS, STR, U8, U16, U64, UFLOAT,
+from .types import (adds_const, bare, fits, ALIASES, BOOL, EXTERN_ALIAS_WHY, F32, F64, I32, I64, INT_INFO, NULLT, PRIMS, RAW, STR, U8, U16, U64, UFLOAT,
                     UINT, USIZE, VOID, ArrT, FnT, NamedT, OptT, Prim, PtrT, ResT, SliceT, float_const, goes_up, int_range,
-                    is_class, is_float, is_int, is_num, is_ref, is_signed, trunc_div, tstr, widens, wrap_int)
+                    is_class, is_float, is_int, is_num, is_ref, is_signed, is_view, read_only, trunc_div, tstr, widens, wrap_int)
 
-BUILTINS = {'print', 'println', 'panic', 'assert', 'alloc', 'free', 'sizeof'}
+BUILTINS = {'print', 'println', 'panic', 'assert', 'alloc', 'free', 'sizeof', 'reinterpret', 'pin', 'unpin', 'malloc', 'format'}
 C_TYPE_HINTS = {
     'char': "use u8 for bytes", 'short': "use i16", 'unsigned': "use u32",
     'double': "use f64", 'float': "use f32", 'size_t': "use usize", 'string': "use str",
@@ -26,9 +29,12 @@ NAME_HINTS = {
     'null': "the pointer to nothing is `nullptr`, and a pointer that may be nullptr has a type like ?*Node",
     'NULL': "the pointer to nothing is `nullptr`, and a pointer that may be nullptr has a type like ?*Node",
     'printf': "use print/println; their format strings are checked at compile time",
-    'malloc': "use alloc(T, n), which returns a zeroed []T",
-    'calloc': "use alloc(T, n), which returns a zeroed []T",
+    'delete': "C♭ has no `delete`; use `free(p)`, or let it go out of scope",
+    'calloc': "use alloc(T, n) for a []T, or malloc(n) for so many bytes; both are zeroed",
 }
+
+
+JUST_READ = SliceT(VOID, True)        # what is expected of a slice that is only looked at
 
 
 class Module:
@@ -37,8 +43,10 @@ class Module:
         self.scope, self.imports = {}, {}
 
 
-class Checker:
-    def __init__(self):
+class Checker(Members):
+    def __init__(self, built_in=(), need_main=True):
+        self.built_in = dict(built_in)    # name -> text of the modules that need no file
+        self.need_main = need_main
         self.modules = {}
         self.setup = []               # globals and extern functions, each global after the ones it uses
         self.const_ctx = False        # inside a global's initial value
@@ -48,6 +56,18 @@ class Checker:
         self.who = ()                 # the function being checked, and the type it belongs to: whose private things it can use
         self.scopes = []
         self.known = set()            # the locals of a ?*T or ?fn type that are not nullptr here (SPEC N-3)
+        self.roots = []               # the virtual functions by number, each as its first version
+        self.cloners = {}
+        self.makes_texts = False
+        self.env = {}                 # in a generic: the name of each of its types -> what it is here
+        self.instances = {}           # (a generic, its types) -> the declaration that was made of it
+        self.extra = []               # these, in the order they were made, with their functions
+        self.queue = []               # the functions of theirs that are still to be checked
+        self.unfinished = []          # the ones that are waiting until everything is registered, or None after that
+        self.accessors, self.directs, self.made = {}, {}, []      # functions that the checker makes up, see Members.accessor()
+        self.changes = {}             # what functions change of their own object: function -> [((class, field), only a part of it?)]
+        self.const_reads = []         # what is read through a `const Name`: [(the function that does it, class, (class, field))]
+        self.self_local = None        # the `self` of the class function being checked
         self.never_known = set()      # names of locals that something else than an assignment here can change
 
     def err(self, msg, pos=None, note=None):
@@ -58,9 +78,18 @@ class Checker:
         entry = self.load(path)
         self.register()
         fns = [self.function(it) for m in self.modules.values() for it in m.items if it.kind == 'Fn' and it.body]
-        main = self.check_main(entry)
+        while self.queue:
+            f = self.queue.pop(0)
+            fns.append(self.told(f, lambda: self.function(f)))
+        for it in self.extra:
+            it.mod.items.append(it)
+        self.taken_over([it for m in self.modules.values() for it in m.items if it.kind == 'Class'])
+        self.only_read()
+        main = self.check_main(entry) if self.need_main or 'main' in entry.scope else None
         self.check_sizes()
-        return Program(self.modules, self.setup, fns, main)
+        for f in self.made:
+            f.decl.mod.items.append(f.decl)
+        return Program(self.modules, self.setup, fns + self.made, main, self.roots, self.makes_texts)
 
     def load(self, path, from_pos=None):
         name = os.path.splitext(os.path.basename(path))[0]
@@ -72,8 +101,11 @@ class Checker:
         if not re.fullmatch('[A-Za-z_][A-Za-z0-9_]*', name):
             self.err(f"module file name `{name}` must be a valid identifier", from_pos)
         try:
-            with open(path, encoding='utf-8-sig') as f:      # -sig: Windows editors may write a byte order mark
-                text = f.read()
+            if from_pos and name in self.built_in:
+                text = self.built_in[name]
+            else:
+                with open(path, encoding='utf-8-sig') as f:      # -sig: Windows editors may write a byte order mark
+                    text = f.read()
         except OSError:
             self.err(f"cannot open `{path}`", from_pos)
         except UnicodeDecodeError as e:
@@ -81,7 +113,9 @@ class Checker:
             self.err(f"this file isn't valid UTF-8 (byte 0x{e.object[e.start]:02x})", (path, line, 1),
                      "save it as UTF-8 and try again")
         SOURCES[path] = text
-        m = Module(name, path, Parser(lex(path, text)).module())
+        parser = Parser(lex(path, text))
+        m = Module(name, path, parser.module())
+        m.unmanaged = parser.unmanaged
         self.modules[name] = m
         for it in m.items:
             if it.kind == 'Import':
@@ -95,12 +129,14 @@ class Checker:
             for it in m.items:
                 if it.kind == 'Import':
                     continue
-                it.mod = m
+                it.mod, it.env = m, {}
+                if it.kind == 'Class' and m.unmanaged:
+                    self.err("an `unmanaged` file can't have classes", it.pos, "objects are counted; use a `struct`, or put the class in another file")
                 if it.kind == 'Fn' and it.recv:
                     continue
                 if it.name in BUILTINS:
                     self.err(f"`{it.name}` is a builtin and can't be redefined", it.pos)
-                if it.name in PRIMS or it.name in ALIASES:
+                if it.name in PRIMS or it.name in ALIASES or it.name == 'rawptr':
                     self.err(f"`{it.name}` is a builtin type and can't be redefined", it.pos)
                 prev = m.scope.get(it.name)
                 if prev:
@@ -113,49 +149,22 @@ class Checker:
                     it.methods = {}
                 if it.kind == 'Global':
                     it.state, it.untyped, it.cval = None, None, None
+        methods = [f for m in self.modules.values() for f in self.set_aside(m)]
         classes = [it for m in self.modules.values() for it in m.items if it.kind == 'Class']
-        self.parents(classes)
+        order = self.kinds(classes)
         for m in self.modules.values():
             self.mod = m
             for it in m.items:
-                if it.kind in ('Struct', 'Class'):
-                    it.rfields, seen = [], set()
-                    for fname, ft, fp in it.fields:
-                        if fname in seen:
-                            self.err(f"field `{fname}` appears twice", fp)
-                        seen.add(fname)
-                        t = self.rtype(ft)
-                        if t == VOID:
-                            self.err("a field can't be void", fp)
-                        it.rfields.append((fname, t))
-                    if it.kind == 'Class':
-                        it.trusted = self.friends(it.friends)
-                        for info in it.info.values():
-                            info.trusted = self.friends(info.may)
-                            info.owner = it
-                elif it.kind == 'Enum':
-                    it.rvariants, seen = [], set()
-                    for vname, fields, vp in it.variants:
-                        if vname in seen:
-                            self.err(f"variant `{vname}` appears twice", vp)
-                        seen.add(vname)
-                        rf, fseen = [], set()
-                        for fname, ft, fp in fields:
-                            if fname in fseen:
-                                self.err(f"field `{fname}` appears twice", fp)
-                            fseen.add(fname)
-                            t = self.rtype(ft)
-                            if t == VOID:
-                                self.err("a field can't be void", fp)
-                            rf.append((fname, t))
-                        it.rvariants.append((vname, rf))
-                    it.unit_only = all(not fs for _, fs in it.rvariants)
-        for d in sorted(classes, key=lambda d: len(d.line)):           # parents first
+                self.content(it)
+        for d in order:
             if d.parent:
                 for fname, _, fp in d.fields:
                     if fname in d.parent.info:
                         self.err(f"`{d.parent.info[fname].owner.name}`, which `{d.name}` comes from, already has a field `{fname}`", fp)
+                    if fname in d.parent.props:
+                        self.err(f"`{d.parent.props[fname].owner.name}`, which `{d.name}` comes from, already has a property `{fname}`", fp)
                 d.rfields, d.info = d.parent.rfields + d.rfields, {**d.parent.info, **d.info}
+            self.properties(d)
         for m in self.modules.values():
             self.mod = m
             for it in m.items:
@@ -163,7 +172,10 @@ class Checker:
                     self.in_extern = it.kind == 'Extern'
                     self.signature(it)
                     self.in_extern = False
-        for d in sorted(classes, key=lambda d: len(d.line)):
+        for f in methods:
+            self.mod = f.mod
+            self.generic_method(f)
+        for d in order:
             self.virtuals(d)
         for m in self.modules.values():
             for it in m.items:
@@ -173,63 +185,44 @@ class Checker:
                     self.setup.append(it)
                 elif it.kind == 'Class':
                     self.defaults(it)
+        waiting, self.unfinished = self.unfinished, None
+        for d, fns in waiting:
+            self.finish(d, fns)
 
-    def parents(self, classes):
-        """Sets, for every class, `parent`, `line` (the class, its parent and so on) and `heirs` (every class that has it in
-        its line, itself included)."""
-        for d in classes:
-            self.mod, d.heirs = d.mod, []
-            if d.parent:
-                path, pos = d.parent
-                d.parent = self.lookup_type_path(path, pos)
-                if d.parent.kind != 'Class':
-                    self.err(f"`{'.'.join(path)}` is not a class, so it can't be a parent", pos)
-        for d in classes:
-            d.line, c = [d], d.parent
-            while c:
-                if c is d:
-                    self.err(f"`{d.name}` would be its own parent", d.pos)
-                if c in d.line:
-                    break                            # the error is in another class
-                d.line.append(c)
-                c = c.parent
-        for d in classes:
-            for c in d.line:
-                c.heirs.append(d)
-
-    def virtuals(self, d):
-        """Sets `slots`, the virtual functions of a class, each as the version that its objects have, and adds what it gets from
-        its parent to its methods."""
-        p = d.parent
-        d.slots, own = list(p.slots) if p else [], [f for f in d.methods.values() if f.name != '~']
-        for f in own:
-            old = p.methods.get(f.name) if p else None
-            if old is None:
-                if f.virt == 'override':
-                    self.err(f"`{f.name}` overrides nothing: " + (f"`{p.name}` has no function `{f.name}`" if p else
-                                                                  f"`{d.name}` has no parent"), f.pos)
-                if f.virt:
-                    if f.self_kind is None:
-                        self.err("a virtual function needs `self`: the object decides which version runs", f.pos)
-                    f.slot, f.root = len(d.slots), f
-                    d.slots.append(f)
-                continue
-            if not old.virt:
-                self.err(f"`{old.recv}`, which `{d.name}` comes from, already has a function `{f.name}`", f.pos,
-                         "it could be replaced if it were `virtual` there")
-            if f.virt != 'override':
-                self.err(f"`{f.name}` is virtual in `{old.recv}`; write `override fn {f.name}` to replace it", f.pos)
-            if f.self_kind is None or f.rret != old.rret or [t for _, t in f.rparams[1:]] != [t for _, t in old.rparams[1:]]:
-                t = FnT(tuple(t for _, t in old.rparams[1:]), old.rret)
-                self.err(f"`{f.name}` has to take and return the same as the one it overrides: {tstr(t)}, after `self`", f.pos)
-            if f.said and f.access != old.access:
-                self.err(f"`{f.name}` is {old.access} in `{old.recv}`, and that can't change", f.pos)
-            f.access, f.slot, f.root = old.access, old.slot, old.root
-            d.slots[f.slot] = f
-        if p:
-            d.methods = {**p.methods, **d.methods}
-            if not d.end:
-                d.methods.pop('~', None)
+    def content(self, it):
+        """The types of what is in a struct, enum or class, and whom it trusts."""
+        if it.kind in ('Struct', 'Class'):
+            it.rfields, seen = [], set()
+            for fname, ft, fp in it.fields:
+                if fname in seen:
+                    self.err(f"field `{fname}` appears twice", fp)
+                seen.add(fname)
+                t = self.rtype(ft)
+                if t == VOID:
+                    self.err("a field can't be void", fp)
+                it.rfields.append((fname, t))
+            if it.kind == 'Class':
+                it.trusted = self.friends(it.friends)
+                for info in it.info.values():
+                    info.trusted = self.friends(info.may)
+                    info.owner = it
+        elif it.kind == 'Enum':
+            it.rvariants, seen = [], set()
+            for vname, fields, vp in it.variants:
+                if vname in seen:
+                    self.err(f"variant `{vname}` appears twice", vp)
+                seen.add(vname)
+                rf, fseen = [], set()
+                for fname, ft, fp in fields:
+                    if fname in fseen:
+                        self.err(f"field `{fname}` appears twice", fp)
+                    fseen.add(fname)
+                    t = self.rtype(ft)
+                    if t == VOID:
+                        self.err("a field can't be void", fp)
+                    rf.append((fname, t))
+                it.rvariants.append((vname, rf))
+            it.unit_only = all(not fs for _, fs in it.rvariants)
 
     def defaults(self, d):
         """The values of fields that `new` need not give: constants, like those of globals."""
@@ -237,9 +230,10 @@ class Checker:
         for fname, ft in d.rfields:
             node = d.info[fname].default
             if node is not None and d.info[fname].owner is d:
-                self.mod, self.const_ctx, self.scopes = d.mod, True, []
+                saved = self.mod, self.const_ctx, self.scopes, self.env
+                self.mod, self.const_ctx, self.scopes, self.env = d.mod, True, [], d.env
                 d.defaults[fname] = self.coerce(self.ex(node, ft), ft, node.pos, f"field `{fname}`")
-                self.const_ctx = False
+                self.mod, self.const_ctx, self.scopes, self.env = saved
 
     def signature(self, f):
         recv = None
@@ -250,15 +244,16 @@ class Checker:
             if recv is None or recv.kind not in ('Struct', 'Enum', 'Class'):
                 self.err(f"`{f.recv}` is not a struct or enum declared in this module", f.pos,
                          "methods live in the same module as their type")
-            if f.name in recv.methods:
+            if f.name in recv.methods and '<' not in f.name:
                 self.err(f"`{f.recv}` already has a method `{f.name}`", f.pos)
-            recv.methods[f.name] = f
+            if '.' not in f.name and '<' not in f.name:      # the functions of a property are only for that, and those of a generic have it there
+                recv.methods[f.name] = f
         f.self_kind, f.rparams, seen = None, [], set()
         for idx, (pname, pt, pp) in enumerate(f.params):
             if pname == 'self':
                 if idx != 0 or recv is None:
                     self.err("`self` is only allowed as the first parameter of a method", pp)
-                rt = NamedT(recv)
+                rt = NamedT(recv, recv.kind == 'Class' and f.const)
                 t = rt if pt is None else self.rtype(pt)
                 if t == rt:
                     f.self_kind = 'val'
@@ -276,6 +271,8 @@ class Checker:
                 self.err("a parameter can't be void", pp)
             seen.add(pname)
             f.rparams.append((pname, t))
+        if f.kind == 'Fn' and recv is not None and recv.kind == 'Class' and f.const and f.self_kind is None:
+            self.err("a `const fn` needs `self`: it promises to change nothing of its object", f.pos)
         f.rret = self.rtype(f.ret) if f.ret else VOID
         if f.kind == 'Extern':
             for t in [t for _, t in f.rparams] + [f.rret]:
@@ -288,8 +285,8 @@ class Checker:
         if g.state == 'busy':
             self.err(f"`{g.name}` is defined in terms of itself", g.pos)
         g.state = 'busy'
-        saved = (self.mod, self.const_ctx, self.scopes)
-        self.mod, self.const_ctx, self.scopes = g.mod, True, []
+        saved = (self.mod, self.const_ctx, self.scopes, self.env)
+        self.mod, self.const_ctx, self.scopes, self.env = g.mod, True, [], {}
         try:
             ty = self.rtype(g.ty) if g.ty else None
             v = self.ex(g.init, ty)
@@ -305,14 +302,16 @@ class Checker:
                 g.cval = g.value
             self.setup.append(g)
         finally:
-            self.mod, self.const_ctx, self.scopes = saved
+            self.mod, self.const_ctx, self.scopes, self.env = saved
         g.state = 'done'
 
     def check_main(self, m):
         f = m.scope.get('main')
         if f is None or f.kind != 'Fn':
             self.err(f"`{m.path}` has no `fn main`")
-        if f.rparams and (len(f.rparams) != 1 or f.rparams[0][1] != SliceT(STR)):
+        if generic(f):
+            self.err("`main` can't be generic", f.pos)
+        if f.rparams and (len(f.rparams) != 1 or f.rparams[0][1] not in (SliceT(STR), SliceT(STR, True))):
             self.err("`main` takes no parameters, or `args: []str`", f.pos)
         r = f.rret
         if not (r in (VOID, I32) or (isinstance(r, ResT) and r.val in (VOID, I32))):
@@ -341,14 +340,31 @@ class Checker:
     # ---- types ----
     def rtype(self, t):
         k = t.kind
+        if k == 'TProp':
+            return t.prop.ty
+        if k in ('TSlice', 'TPtr') and t.elem.kind == 'TConst':
+            e = self.rtype(t.elem.elem)
+            if not (is_class(e) or isinstance(e, (SliceT, PtrT))):
+                self.err("`const` goes before the whole type", t.elem.pos, f"write `const {'[]' if k == 'TSlice' else '*'}{tstr(e)}`")
         if k == 'TPtr':
-            return PtrT(self.rtype(t.elem))
+            e = self.rtype(t.elem)
+            if e == VOID:
+                self.err("C's `void*` is `rawptr` in C♭", t.pos)
+            return PtrT(e)
         if k == 'TOpt':
             e = self.rtype(t.elem)
             if not isinstance(e, (PtrT, FnT)) and not is_class(e):
                 self.err(f"only a pointer, a function or an object can be nullptr, not a {tstr(e)}", t.pos,
                          f"for a value that may be missing, use an error union such as `{tstr(e)} ! Error`")
             return OptT(e)
+        if k == 'TConst':
+            e = self.rtype(t.elem)
+            if e == RAW or not (is_class(e) or isinstance(e, (SliceT, PtrT))):
+                self.err(f"only a class, a slice or a pointer can be `const`, and {tstr(e)} isn't one", t.pos,
+                         "C can always write through a `void*`; use `const *T`" if e == RAW else "what is copied needs no promise; a `let` never changes")
+            if e.ro:
+                self.err("`const` is there twice", t.pos)
+            return replace(e, ro=True)
         if k == 'TSlice':
             e = self.rtype(t.elem)
             if e == VOID:
@@ -369,6 +385,15 @@ class Checker:
             if VOID in params:
                 self.err("a parameter can't be void", t.pos)
             return FnT(params, self.rtype(t.ret) if t.ret else VOID)
+        if k == 'TInst':
+            d = self.lookup_type_path(t.path, t.pos, True)
+            if not generic(d):
+                self.err(f"`{'.'.join(t.path)}` takes no types", t.pos)
+            return NamedT(self.instance(d, [self.rtype(a) for a in t.args], t.pos))
+        if len(t.path) == 1 and t.path[0] in self.env:
+            return self.env[t.path[0]]
+        if t.path == ['rawptr']:
+            return RAW
         if len(t.path) == 1 and t.path[0] in PRIMS:
             return Prim(t.path[0])
         if len(t.path) == 1 and t.path[0] in ALIASES and t.path[0] not in self.mod.scope:
@@ -382,8 +407,23 @@ class Checker:
             return NamedT(d)
         self.err(f"`{'.'.join(t.path)}` is not a type", t.pos)
 
-    def lookup_type_path(self, path, pos):
+    def lookup_type_path(self, path, pos, types=False):
+        """types: they come after it, so it may be a generic."""
+        d = self.find_type_path(path, pos, types)
+        if generic(d) and not types:
+            self.needs_types(d, pos)
+        return d
+
+    def needs_types(self, d, pos):
+        self.err(f"`{d.name}` needs its types, as in `{d.name}<{', '.join(['i32'] * len(d.tparams))}>`", pos)
+
+    def find_type_path(self, path, pos, types):
         if len(path) == 1:
+            if path[0] in self.env and not (types and path[0] in self.mod.scope):
+                t = self.env[path[0]]
+                if not isinstance(t, NamedT):
+                    self.err(f"`{path[0]}` is a {tstr(t)} here", pos)
+                return t.decl
             d = self.mod.scope.get(path[0])
             if d is None:
                 if path[0] in self.mod.imports:
@@ -417,25 +457,39 @@ class Checker:
             out.append(d)
         return out
 
-    def within(self, d, heirs, trusted=()):
-        """Is this code in class d (heirs: or in one that comes from it), or trusted by it, be it only with this field?"""
-        return any(w in trusted or any(w is c or w in c.trusted for c in (d.heirs if heirs else [d])) for w in self.who)
+    def within(self, d, classes, trusted=()):
+        """Is this code in one of these classes, or trusted by one, or trusted with this one field of class d?"""
+        who = [getattr(w, 'origin', w) for w in self.who]          # all that was made of one generic can use each other's
+        return any(w in trusted or any(w is getattr(c, 'origin', c) or w in c.trusted for c in classes) for w in who)
+
+    def keep(self, f, v, pos):
+        """Only a `const fn` can be called on a `const Name`."""
+        if is_class(v.ty) and v.ty.ro and not f.const:
+            self.err((f"`{self.cur_fn.name}` is `const`" if self.own_self(v) else f"this is a `{tstr(v.ty)}`")
+                     + f", and `{f.recv}.{f.name}` isn't{'' if self.own_self(v) else ' a `const fn`'}, so it may change the object", pos,
+                     f"if it changes nothing, make it `const fn {f.name}`")
 
     def denied(self, v, pos):
         """The error for changing a place that lies in a field of an object, if it does."""
         while isinstance(v, Field) or (isinstance(v, Index) and isinstance(v.base.ty, ArrT)):
             v = v.base
+        t = v.base.ty if isinstance(v, Index) else v.ptr.ty if isinstance(v, Deref) else None
+        if isinstance(t, OptT):
+            t = t.elem
+        if isinstance(t, (SliceT, PtrT)) and t.ro:
+            self.err(f"this is a `{tstr(t)}`, so nothing can be changed through it", pos)
         if not isinstance(v, ObjField):
             return
         info = v.obj.ty.decl.info[v.name]
         d = info.owner
         if info.how == 'const':
             self.err(f"access denied: `{v.name}` is `const` in class `{d.name}`, so it stays as `new` made it", pos)
-        who = ' and '.join([f"`{d.name}`"] + ["its children"] * (len(d.heirs) > 1) + [f"`{w.name}`" for w in info.trusted])
-        self.err(f"access denied: `{v.name}` of a `{d.name}` can only be changed by {who}", pos)
+        if info.final and self.within(d, d.children):
+            self.err(f"access denied: `{v.name}` is final in class `{d.name}`, so its children can't change it", pos)
+        self.err(f"access denied: `{v.name}` of a `{d.name}` can only be changed by {self.who_may(info)}", pos)
 
     def check_access(self, d, name, access, pos, trusted=()):
-        if access != 'public' and not self.within(d, access == 'protected', trusted):
+        if access != 'public' and not self.within(d, d.heirs if access == 'protected' else [d], trusted):
             self.err(f"`{name}` is {access} in class `{d.name}`", pos,
                      "what is in a class is private unless it says `public`" if access == 'private' else None)
 
@@ -483,9 +537,9 @@ class Checker:
             return Null(to, v.pos)
         if f == NULLT and (isinstance(to, (PtrT, FnT)) or is_class(to)):
             self.err(f"a {tstr(to)} can't be nullptr", pos, f"write ?{tstr(to)} for one that may be")
-        if isinstance(f, OptT) and (f.elem == to or (is_class(to) and goes_up(f.elem, to))):
+        if isinstance(f, OptT) and (adds_const(f.elem, to) or (is_class(to) and goes_up(f.elem, to))):
             self.may_be_null(v, pos)
-        if (is_int(f) and is_int(to) and widens(f, to)) or (f == F32 and to == F64) or to == OptT(f) or goes_up(f, to):
+        if (is_int(f) and is_int(to) and widens(f, to)) or (f == F32 and to == F64) or fits(f, to) or goes_up(f, to):
             return Widen(to, v.pos, v, const=v.const)
         if is_num(f) and is_num(to):
             if is_int(f) and is_int(to):
@@ -506,10 +560,18 @@ class Checker:
     @staticmethod
     def down(f, to):
         """What to say to someone who has an f and needs a `to`, which some of them are."""
+        if f != to and isinstance(f, (SliceT, PtrT)) and bare(f) == bare(to):
+            if f.ro and not to.ro:
+                return (f"what is `const` stays `const`; whatever only reads can take a `{tstr(replace(to, ro=True))}`"
+                        + (", and a slice can be written to if its array is a `var`" if isinstance(f, SliceT) else ""))
+            if isinstance(f, SliceT):
+                return f"somebody could put something else into it; `{tstr(replace(to, ro=True))}` is only read, so it can take this"
         if is_ref(f) and is_ref(to):
             x, y = (t.elem if isinstance(t, OptT) else t for t in (f, to))
-            if x.decl in y.decl.line and x != y:
-                return f"`match` finds out what it is: `match ... {{ {y.decl.name}(x) => {{ ... }} _ => {{ }} }}`"
+            if x.ro and not y.ro and (y.decl in x.decl.kinds or x.decl in y.decl.kinds):
+                return f"what is `const` stays `const`, so that nobody can change the object through it; `const {y.decl.name}` is the type for one that only reads"
+            if x.decl in y.decl.kinds and x.decl is not y.decl:
+                return f"`match` finds out what it is, and `as ?{tstr(y)}` is `nullptr` if it isn't one: `match ... {{ {y.decl.name}(x) => {{ ... }} _ => {{ }} }}`"
         return None
 
     def may_be_null(self, v, pos):
@@ -562,11 +624,27 @@ class Checker:
         loc = self.scopes[-1][name] = Local(name, ty, mut)
         return loc
 
-    def path_target(self, e):
-        """Does this Name/Field chain name a module or a type (rather than a value)?"""
+    def path_target(self, e, types=False):
+        """Does this Name/Field chain name a module or a type (rather than a value)? types: they come after it, so it may be a generic."""
+        if e.kind == 'Inst':
+            t = self.path_target(e.e, True)
+            if not t or t[0] != 'type':
+                return None
+            if not generic(t[1]):
+                self.err(f"`{t[1].name}` takes no types", e.pos)
+            return ('type', self.instance(t[1], [self.rtype(a) for a in e.args], e.pos))
+        t = self.plain_target(e, types)
+        if t and t[0] == 'type' and generic(t[1]) and not types:
+            self.needs_types(t[1], e.pos)
+        return t
+
+    def plain_target(self, e, types):
         if e.kind == 'Name':
             if self.lookup_local(e.name):
                 return None
+            if e.name in self.env and not (types and e.name in self.mod.scope):
+                t = self.env[e.name]
+                return ('type', t.decl) if isinstance(t, NamedT) else None
             d = self.mod.scope.get(e.name)
             if d is not None:
                 return ('type', d) if d.kind in ('Struct', 'Enum', 'Class') else None
@@ -632,7 +710,7 @@ class Checker:
 
     def check_zero(self, t, what, pos):
         """All-zero bits are a fine value of most types, but not of a pointer that has to point at something."""
-        bad = no_zero(t, set())
+        bad = None if self.env else no_zero(t, set())          # in a generic, a reference that was never set is as one that has ended
         if bad:
             self.err(f"{what} would make a {tstr(bad)} that is nullptr", pos, f"write ?{tstr(bad)} for one that may be")
 
@@ -658,9 +736,9 @@ class Checker:
         if self.const_ctx:
             self.err("pointers can't be followed in a global's initial value", pos)
         if v.ty.elem == VOID:
-            self.err("a *void can't be followed, because it doesn't say what it points at", pos,
-                     "cast it first, e.g. `p as *u8`")
-        return Deref(v.ty.elem, pos, v, lv=True, mut=True)
+            self.err("a rawptr can't be followed, because it doesn't say what it points at", pos,
+                     "say it first: `reinterpret(*u8, p)` for plain memory, `p as ?Name` for an object")
+        return Deref(v.ty.elem, pos, v, lv=True, mut=not (v.ty.elem if isinstance(v.ty, OptT) else v.ty).ro)
 
     def ex_Name(self, e, expect):
         loc = self.lookup_local(e.name)
@@ -674,7 +752,7 @@ class Checker:
             self.err(f"`{e.name}` is a module; name something inside it, like `{e.name}.thing`", e.pos)
         if e.name in BUILTINS:
             self.err(f"`{e.name}` is a builtin function; call it", e.pos)
-        if e.name in PRIMS or e.name in ALIASES:
+        if e.name in PRIMS or e.name in ALIASES or e.name == 'rawptr':
             self.err(f"`{e.name}` is a type, not a value", e.pos)
         self.err(f"unknown name `{e.name}`", e.pos, NAME_HINTS.get(e.name))
 
@@ -690,11 +768,34 @@ class Checker:
                 return d.cval
             return GlobalRef(d.rty, pos, d, lv=True, mut=not d.const)
         if d.kind in ('Fn', 'Extern'):
+            if generic(d):
+                self.needs_types(d, pos)
             return self.fn_value(d, pos)
         self.err(f"`{d.name}` is a type, not a value", pos)
 
-    @staticmethod
-    def fn_value(d, pos):
+    def ex_Inst(self, e, expect):
+        d = self.fn_of(e.e)
+        if d is None or not generic(d):
+            self.err("this isn't a generic function", e.pos)
+        return self.fn_value(self.fn_instance(d, [self.rtype(a) for a in e.args], e.pos), e.pos)
+
+    def fn_of(self, e):
+        """The function that is named here, if one is."""
+        if e.kind == 'Name' and not self.lookup_local(e.name):
+            d = self.mod.scope.get(e.name)
+        elif e.kind == 'Field':
+            t = self.path_target(e.e)
+            d = None if not t else t[1].scope.get(e.name) if t[0] == 'module' else t[1].methods.get(e.name)
+            if d is not None and t[0] == 'module':
+                self.check_pub(d, e.pos)
+            elif d is not None:
+                self.check_method(t[1], d, e.pos)
+        else:
+            return None
+        return d if d is not None and d.kind == 'Fn' else None
+
+    def fn_value(self, d, pos):
+        self.need(d)
         return FnRef(FnT(tuple(t for _, t in d.rparams), d.rret), pos, d)
 
     def ex_Field(self, e, expect):
@@ -717,6 +818,8 @@ class Checker:
                     self.err(f"enum `{obj.name}` has no variant `{e.name}`", e.pos)
             if e.name in obj.methods:
                 self.check_method(obj, obj.methods[e.name], e.pos)
+                if generic(obj.methods[e.name]):
+                    self.needs_types(obj.methods[e.name], e.pos)
                 self.has_body(obj.methods[e.name], e.pos)
                 return self.fn_value(obj.methods[e.name], e.pos)
             self.err(f"type `{obj.name}` has no member `{e.name}`", e.pos)
@@ -729,13 +832,12 @@ class Checker:
             v = self.deref(v, pos)
         t = v.ty
         if is_class(t):
-            d, ft = t.decl, dict(t.decl.rfields).get(name)
-            if ft is None:
+            d, m = t.decl, self.member(t, name, pos)
+            if m is None:
                 self.err(f"class `{d.name}` has no field `{name}`", pos, "it's a function, so call it" if name in d.methods else None)
-            info = d.info[name]
-            self.check_access(info.owner, name, info.access, pos, info.trusted)
-            mut = info.how is None or (info.how == 'immutable' and self.within(info.owner, True, info.trusted))
-            return ObjField(ft, pos, v, name, lv=True, mut=mut)
+            key, rules, ans, shown = m
+            ty = dict(key[0].rfields)[key[1]] if key else rules[0].ty
+            return self.use(v, d, key, ty, rules, ans, shown, pos)
         if isinstance(t, NamedT) and t.decl.kind == 'Struct':
             for fname, ft in t.decl.rfields:
                 if fname == name:
@@ -752,7 +854,7 @@ class Checker:
         if name == 'len' and (t == STR or isinstance(t, (ArrT, SliceT))):
             return Len(USIZE, pos, v)
         if name == 'ptr' and isinstance(t, SliceT):
-            return SlicePtr(PtrT(t.elem), pos, v)
+            return SlicePtr(PtrT(t.elem, t.ro), pos, v)
         if isinstance(t, NamedT):
             self.err(f"`{t.decl.name}` is an enum; its payloads are read with `match`", pos)
         self.err(f"{tstr(t)} has no field `{name}`", pos)
@@ -787,6 +889,8 @@ class Checker:
     def ex_New(self, e, expect):
         if self.const_ctx:
             self.err("`new` isn't allowed in a global's initial value", e.pos)
+        if self.mod.unmanaged:
+            self.err("an `unmanaged` file can't use `new`", e.pos, "objects are counted; `alloc` gives memory that nobody counts here")
         tgt = self.path_target(e.path)
         if not tgt or tgt[0] != 'type':
             self.err("this isn't a class", e.pos)
@@ -794,8 +898,8 @@ class Checker:
         if d.kind != 'Class':
             self.err(f"`{d.name}` is not a class, so it needs no `new`", e.pos, f"a {d.kind.lower()} is a value: write `{d.name}{{...}}`"
                      if d.kind == 'Struct' else None)
-        for f in d.slots:
-            if not f.body:
+        for f in d.slots.values():
+            if f and not f.body:
                 self.err(f"a `{d.name}` can't be made: its function `{f.name}` has no body", e.pos,
                          f"make one of a child class that has `override fn {f.name}`")
         given, ftypes = {}, dict(d.rfields)
@@ -803,7 +907,7 @@ class Checker:
             if name in given:
                 self.err(f"field `{name}` is given twice", fp)
             if name not in ftypes:
-                self.err(f"class `{d.name}` has no field `{name}`", fp)
+                self.err(f"class `{d.name}` has no field `{name}`", fp, "it is a property; `new` gives values to fields" if name in d.props else None)
             info = d.info[name]
             self.check_access(info.owner, name, info.access, fp, info.trusted)
             ft = ftypes[name]
@@ -811,7 +915,7 @@ class Checker:
         missing = [f for f, _ in d.rfields if f not in given and f not in d.info[f].owner.defaults]
         for f in missing:
             i = d.info[f]
-            if i.access == 'public' or self.within(i.owner, i.access == 'protected', i.trusted):
+            if i.access == 'public' or self.within(i.owner, i.owner.heirs if i.access == 'protected' else [i.owner], i.trusted):
                 continue
             if i.owner is d:
                 self.err(f"only `{d.name}`'s own functions can make one: `{f}` is {i.access} and has no default", e.pos,
@@ -842,8 +946,13 @@ class Checker:
 
     def ex_Un(self, e, expect):
         op = e.op
+        if op == '&' and isinstance(expect, (PtrT, OptT)) and getattr(expect.elem if isinstance(expect, OptT) else expect, 'ro', False):
+            v = self.ex_raw(e.e)                               # it is only going to be read
+            if not v.lv:
+                self.err("`&` needs a variable, field or element", e.pos)
+            return AddrOf(PtrT(v.ty, True), e.pos, v)
         if op == '&':
-            v = self.ex_raw(e.e)
+            v = self.place(self.ex_raw(e.e), e.pos)
             if not v.lv:
                 self.err("`&` needs a variable, field or element", e.pos)
             if not v.mut:
@@ -990,13 +1099,18 @@ class Checker:
                 how = "use `match`" if t.decl.kind == 'Enum' else "compare the fields, or write an `eq` method"
                 self.err(f"`{op}` isn't defined for {t.decl.name}", pos,
                          f"C♭ has no operator overloading; {how}")
+        if op in ('==', '!=') and l.ty != r.ty and not is_ref(l.ty) and isinstance(l.ty, (PtrT, OptT, FnT)):
+            for t in (l.ty, r.ty):
+                if fits(l.ty, t) and fits(r.ty, t):                # one that only reads, with one that doesn't
+                    return Binary(BOOL, pos, op, self.coerce(l, t, pos), self.coerce(r, t, pos))
         if op in ('==', '!=') and (OptT(l.ty) == r.ty or OptT(r.ty) == l.ty):
             t = r.ty if isinstance(r.ty, OptT) else l.ty           # a *T with a ?*T
             return self.binop(op, self.coerce(l, t, pos), self.coerce(r, t, pos), pos, expect)
         if op in ('==', '!=') and is_ref(l.ty) and is_ref(r.ty):       # of a class and one that comes from it
             a, b = (x.ty.elem if isinstance(x.ty, OptT) else x.ty for x in (l, r))
-            t = b if b.decl in a.decl.line else a if a.decl in b.decl.line else None
+            t = b if b.decl in a.decl.kinds else a if a.decl in b.decl.kinds else None
             if t:
+                t = NamedT(t.decl, a.ro or b.ro)
                 t = OptT(t) if isinstance(l.ty, OptT) or isinstance(r.ty, OptT) else t
                 return Binary(BOOL, pos, op, self.coerce(l, t, pos), self.coerce(r, t, pos))
         t = self.unify(l, r, op, pos)
@@ -1058,15 +1172,34 @@ class Checker:
         f = v.ty
         if f == to:
             return v if self.const_ctx else Cast(to, e.pos, v, const=v.const)      # a Cast is not a place
-        if goes_up(f, to):
+        if goes_up(f, to) or (fits(f, to) and not isinstance(f, (OptT, FnT)) and f != NULLT):
             return self.coerce(v, to, e.pos)
         if is_ref(f) and is_ref(to):
+            if isinstance(to, OptT) and (read_only(to) or not read_only(f)):
+                c, d = (f.elem if isinstance(f, OptT) else f).decl, to.elem.decl
+                if not any(h in c.heirs for h in d.heirs):
+                    self.err(f"a {c.name} is never a {d.name}", e.pos, f"`{d.name}` doesn't come from `{c.name}`")
+                return AsObject(to, e.pos, v, d)
             self.err(f"can't cast {tstr(f)} to {tstr(to)}", e.pos, self.down(f, to))
+        if f in (RAW, OptT(RAW)) and is_ref(to):
+            if self.const_ctx:
+                self.err("objects can't be used in a global's initial value", e.pos)
+            if not isinstance(to, OptT):
+                self.err(f"can't cast {tstr(f)} to {tstr(to)}", e.pos, f"`as ?{tstr(to)}` finds out, and is `nullptr` if it isn't one")
+            return AsObject(to, e.pos, v, to.elem.decl)
+        if is_ref(f) and to in (RAW, OptT(RAW)):
+            if isinstance(f, OptT) and to == RAW:
+                self.may_be_null(v, e.pos)
+            x = v
+            while isinstance(x, (Widen, Cast)):
+                x = x.value
+            if isinstance(x, New) or (isinstance(x, (Call, CallVirtual)) and x.fn in self.cloners.values()):
+                self.err("nothing holds this new object, so it would end before C could use it", e.pos,
+                         "`pin(...)` keeps it until `unpin`, or put it in a variable first")
+            return Ticket(to, e.pos, v, False)
         if f in (UINT, UFLOAT):
             v = self.concretize(v, e.pos)
             f = v.ty
-            if is_pointer(to) and is_int(f):
-                return Cast(to, e.pos, v)
         if (is_num(f) or f == BOOL) and is_num(to) and not (f == BOOL and is_float(to)):
             if not self.const_ctx:
                 return Cast(to, e.pos, v)
@@ -1078,15 +1211,31 @@ class Checker:
                     self.err(f"{c} does not fit in {to.name}", e.pos)
                 return self.int_const(math.trunc(c), to, e.pos, repr(c))
             return self.int_const(wrap_int(int(c), to), to, e.pos)
-        if (is_pointer(f) and (is_pointer(to) or to in (USIZE, U64))) or (f in (USIZE, U64) and is_pointer(to)):
-            return Cast(to, e.pos, v)
         if isinstance(f, OptT) and f.elem == to or OptT(f) == to:
             return Cast(to, e.pos, v)                          # of functions
+        if is_pointer(f) or is_pointer(to):
+            a, b = (t.elem if isinstance(t, OptT) else t for t in (f, to))
+            plain = not holds_counted(a, set()) and not holds_counted(b, set())
+            if isinstance(a, PtrT) and a.ro and not getattr(b, 'ro', False):
+                self.err(f"can't cast {tstr(f)} to {tstr(to)}", e.pos, "what is `const` stays `const`"
+                         + (f", and C can write through a rawptr; if it only reads, declare its parameter as `{tstr(a)}`" if b == RAW else ""))
+            if b == RAW and is_pointer(f) and plain:
+                return Cast(to, e.pos, v)
+            self.err(f"can't cast {tstr(f)} to {tstr(to)}", e.pos, self.same_memory(f, to, plain))
         if isinstance(f, NamedT) and f.decl.kind == 'Enum' and f.decl.unit_only and is_int(to):
             if self.const_ctx:
                 return self.int_const(wrap_int(self.known_value(v, e.pos)[1], to), to, e.pos)
             return Cast(to, e.pos, v)
         self.err(f"can't cast {tstr(f)} to {tstr(to)}", e.pos)
+
+    @staticmethod
+    def same_memory(f, to, plain):
+        """What to say to someone who wants a pointer to be something else."""
+        if not all(is_pointer(t) or is_int(t) for t in (f, to)):
+            return None
+        if not plain:
+            return "objects, slices and texts are counted, and memory that holds them can't be seen as something else; what C has to give back can be an object: `object as rawptr`"
+        return f"`as` converts values; to see the same memory as another type, write `reinterpret({tstr(to)}, ...)`"
 
     def index(self, node):
         v = self.ex(node, USIZE)
@@ -1115,7 +1264,7 @@ class Checker:
                 self.err(f"index {const} is out of bounds for {tstr(t)}", e.pos)
             return Index(t.elem, e.pos, b, i, lv=b.lv, mut=b.mut)
         if isinstance(t, SliceT):
-            return Index(t.elem, e.pos, b, i, lv=True, mut=True)
+            return Index(t.elem, e.pos, b, i, lv=True, mut=not t.ro)
         if t == STR:
             return Index(U8, e.pos, b, i, lv=True, mut=False)
         if isinstance(t, PtrT):
@@ -1133,7 +1282,8 @@ class Checker:
         if isinstance(t, ArrT):
             if not b.lv:
                 self.err("only an array variable can be sliced", e.pos, "bind it with `let` first")
-            return SliceOf(SliceT(t.elem), e.pos, b, lo, hi)
+            b, ro = self.sliced(b, e.pos, isinstance(expect, SliceT) and expect.ro)
+            return SliceOf(SliceT(t.elem, ro), e.pos, b, lo, hi)
         if isinstance(t, SliceT) or t == STR:
             return SliceOf(t, e.pos, b, lo, hi)
         self.err(f"can't slice {tstr(t)}", e.pos)
@@ -1170,20 +1320,24 @@ class Checker:
 
     # ---- calls ----
     def ex_Call(self, e, expect):
-        c = e.callee
-        if self.const_ctx:
+        c, types = e.callee, None
+        if c.kind == 'Inst':
+            c, types = c.e, [self.rtype(a) for a in c.args]
+        if self.const_ctx and not (c.kind == 'Name' and c.name == 'reinterpret'):
             tgt = self.path_target(c.e) if c.kind == 'Field' else None
             if not (tgt and tgt[0] == 'type' and tgt[1].kind == 'Enum' and c.name in dict(tgt[1].rvariants)):
                 self.err("calls aren't allowed in a global's initial value", e.pos)
         if c.kind == 'Name':
             if not self.lookup_local(c.name) and c.name not in self.mod.scope and c.name in BUILTINS:
+                if types:
+                    self.err(f"`{c.name}` takes no types", c.pos)
                 return getattr(self, 'builtin_' + c.name)(e, expect)
             loc = self.lookup_local(c.name)
             if loc:
                 return self.call_value(self.ex(c), c.name, e)
             d = self.mod.scope.get(c.name)
             if d and d.kind in ('Fn', 'Extern'):
-                return self.call(d, e.args, e.pos)
+                return self.call(d, e.args, e.pos, types=types)
             if d and d.kind == 'Global':
                 return self.call_value(self.ex(c), c.name, e)
             if d and d.kind == 'Struct':
@@ -1202,7 +1356,7 @@ class Checker:
                     return self.call_value(self.ex(c), c.name, e)
                 if d.kind not in ('Fn', 'Extern'):
                     self.err(f"`{c.name}` isn't a function", c.pos)
-                return self.call(d, e.args, e.pos)
+                return self.call(d, e.args, e.pos, types=types)
             if tgt and tgt[0] == 'type':
                 decl = tgt[1]
                 if decl.kind == 'Enum':
@@ -1218,7 +1372,7 @@ class Checker:
                     self.err(f"`{decl.name}` has no method or variant `{c.name}`", c.pos)
                 self.check_method(decl, f, c.pos)
                 self.has_body(f, c.pos)
-                return self.call(f, e.args, e.pos)         # this version, whatever the object is
+                return self.call(f, e.args, e.pos, types=types)         # this version, whatever the object is
             recv = self.ex(c.e)
             t = recv.ty.elem if isinstance(recv.ty, OptT) else recv.ty
             t = t.elem if isinstance(t, PtrT) else t
@@ -1227,17 +1381,39 @@ class Checker:
                 self.check_method(t.decl, f, c.pos)
                 if f.self_kind is None:
                     self.err(f"`{t.decl.name}.{c.name}` has no `self`; call it as `{t.decl.name}.{c.name}(...)`", c.pos)
-                out = self.call(f, e.args, e.pos, self.receiver(recv, f, c.pos))
+                self.keep(f, recv, c.pos)
+                out = self.call(f, e.args, e.pos, self.receiver(recv, f, c.pos), types)
                 if t.decl.kind == 'Class' and f.virt and (not f.body or any(h.slots[f.slot] is not f for h in t.decl.heirs)):
                     return CallVirtual(out.ty, out.pos, f, out.args)
                 return out
-            if isinstance(t, NamedT) and t.decl.kind in ('Struct', 'Class') and c.name in dict(t.decl.rfields):
+            if isinstance(t, NamedT) and ((t.decl.kind == 'Struct' and c.name in dict(t.decl.rfields))
+                                          or (t.decl.kind == 'Class' and any(c.name in k.info or c.name in k.props for k in t.decl.kinds))):
                 f = self.field_of(recv, c.name, c.pos)
                 if not isinstance(f.ty, FnT) and not (isinstance(f.ty, OptT) and isinstance(f.ty.elem, FnT)):
                     self.err(f"`{c.name}` is a field of {t.decl.name}, not a method", c.pos)
                 return self.call_value(f, c.name, e)
+            if c.name == 'clone' and is_class(t):
+                return self.clone(recv, e)
             self.err(f"{tstr(recv.ty)} has no method `{c.name}`", c.pos)
         return self.call_value(self.ex(c), None, e)
+
+    def clone(self, v, e):
+        """object.clone(), which every class has."""
+        pos = e.callee.pos
+        if e.args:
+            self.err(f"`clone` takes 0 argument(s), got {len(e.args)}", e.pos)
+        if isinstance(v.ty, OptT):
+            self.may_be_null(v, pos)
+        if isinstance(v.ty, PtrT):
+            v = self.deref(v, pos)
+        if self.mod.unmanaged:
+            self.err("an `unmanaged` file can't use `clone`", pos, "it makes an object, and objects are counted")
+        d = v.ty.decl
+        bad = self.stuck(d)
+        if bad:
+            self.err(f"a `{d.name}` can't be cloned: `{bad.name}` has a destructor and no `clone(from)`", pos,
+                     f"`~{bad.name}` would run for both objects; write `clone(from) {{ ... }}` in `{bad.name}`, to give the copy what is its own")
+        return (CallVirtual if len(d.heirs) > 1 else Call)(NamedT(d), e.pos, self.cloner(d), [self.coerce(v, NamedT(d, True), pos)])
 
     def call_value(self, f, name, e):
         """Call what is in a variable, a field, an array..."""
@@ -1260,8 +1436,11 @@ class Checker:
         if isinstance(v.ty, OptT):
             self.may_be_null(v, pos)
         if f.self_kind == 'ptr':
+            if isinstance(v.ty, PtrT) and v.ty.ro:
+                self.err(f"`{f.name}` takes `self: *{tname}` and may change it, but this is a `{tstr(v.ty)}`", pos)
             if isinstance(v.ty, PtrT):
                 return v
+            v = self.place(v, pos)
             if not v.lv:
                 self.err(f"`{f.name}` takes `self: *{tname}`, so it needs a variable to work on", pos)
             if not v.mut:
@@ -1276,15 +1455,210 @@ class Checker:
         if f.kind == 'Fn' and not f.body:
             self.err(f"`{f.recv}.{f.name}` has no body; call it as `object.{f.name}(...)`, and the object decides which one runs", pos)
 
-    def call(self, f, args, pos, recv=None):
+    def call(self, f, args, pos, recv=None, types=None):
+        given = [None] * len(args)
+        if generic(f):
+            f = self.fn_instance(f, types or self.infer(f, args, pos, recv is not None, given), pos)
+        elif types:
+            self.err(f"`{f.name}` takes no types", pos)
+        self.need(f)
         params = f.rparams[1:] if recv is not None else f.rparams
         shown = f"{f.recv}.{f.name}" if f.recv else f.name
         if len(args) != len(params):
             self.err(f"`{shown}` takes {len(params)} argument(s), got {len(args)}", pos)
         vals = [recv] if recv is not None else []
-        for a, (pn, pt) in zip(args, params):
-            vals.append(self.coerce(self.ex(a, pt), pt, a.pos, f"argument `{pn}` of `{shown}`"))
+        for a, (pn, pt), v in zip(args, params, given):
+            v = self.ex(a, pt) if v is None else v
+            if not vals and f.self_kind:                       # Name.function(object, ...)
+                self.keep(f, v, a.pos)
+            vals.append(self.coerce(v, pt, a.pos, f"argument `{pn}` of `{shown}`"))
         return Call(f.rret, pos, f, vals)
+
+    # ---- generics: each use with other types is a declaration of its own, checked as if it had been written like that ----
+    def set_aside(self, m):
+        """Takes the generics out of the module's items. Their functions go with them. Returns the generic functions of types that aren't."""
+        out, types = [], {it.name: it for it in m.items if it.kind in ('Struct', 'Enum', 'Class') and generic(it)}
+        for t in types.values():
+            t.fns = []
+            if t.kind == 'Class' and (t.parent or t.likes):
+                self.err("a generic class can't have a parent or be like another class", t.pos, "a field of that class can do it")
+        items, m.items = m.items, []
+        for it in items:
+            if it.kind == 'Fn' and it.recv in types:
+                if getattr(it, 'virt', None):
+                    self.err("a generic class can't have virtual functions, because no class can come from it", it.pos)
+                if getattr(it, 'access', None) is None and types[it.recv].kind == 'Class':
+                    self.err("the functions of a class are written inside it", it.pos, f"move `{it.name}` into `class {it.recv} {{ }}`")
+                types[it.recv].fns.append(it)
+            elif it.kind == 'Fn' and it.recv and generic(it):
+                if getattr(it, 'virt', None):
+                    self.err("a virtual function can't be generic", it.pos)
+                out.append(it)
+            elif not generic(it):
+                m.items.append(it)
+        return out
+
+    def type_env(self, d, args, pos):
+        if len(args) != len(d.tparams):
+            self.err(f"`{d.name}` takes {len(d.tparams)} type(s), got {len(args)}", pos)
+        if VOID in args:
+            self.err(f"`{d.name}` can't be used with void", pos)
+        if len(self.extra) > 5000 or any(nesting(a) > 20 for a in args):
+            self.err(f"`{d.name}` needs itself with ever bigger types, without end", pos)
+        return {**d.env, **dict(zip(d.tparams, args))}
+
+    def told(self, d, check):
+        """check(), for something that was made of a generic. An error in it has to say with which types, and where they come from."""
+        try:
+            return check()
+        except CompileError as e:
+            if not getattr(e, 'told', False):
+                where = f"in `{d.recv + '.' if getattr(d, 'recv', None) else ''}{d.name}`, which is used at {os.path.basename(d.used[0])}:{d.used[1]}"
+                e.note, e.told = where if e.note is None else f"{e.note}\n  note: {where}", True
+            raise
+
+    def instance(self, t, args, pos):
+        """A generic struct, enum or class with these types."""
+        key = (t, tuple(args))
+        if key in self.instances:
+            return self.instances[key]
+        env = self.type_env(t, args, pos)
+        memo = {id(t.mod): t.mod, **{id(f.body): f.body for f in t.fns}}
+        d, fns = copy.deepcopy((t, t.fns), memo)
+        d.name, d.tparams, d.env, d.origin, d.targs, d.used, d.methods = f"{t.name}<{', '.join(map(tstr, args))}>", [], env, t, list(args), pos, {}
+        while d.name in t.mod.scope:                          # types of two modules can have one name
+            d.name += "'"
+        self.instances[key] = t.mod.scope[d.name] = d
+        env[t.name] = NamedT(d)                               # its own name, without types, is itself
+        for f in fns:
+            f.recv, f.env, f.used = d.name, env, pos
+        self.extra.append(d)
+        saved = self.mod, self.env
+        self.mod, self.env = t.mod, env
+        if d.kind == 'Class':
+            d.line, d.children, d.heirs, d.kinds, d.likes, d.like_pos = [d], [d], [d], [d], [], {}
+
+        def parts():
+            self.content(d)
+            if d.kind == 'Class':
+                self.properties(d)
+            for f in fns:
+                self.mod = t.mod
+                (self.generic_method if generic(f) else self.signature)(f)
+            if d.kind == 'Class':
+                self.virtuals(d)
+        self.told(d, parts)
+        self.mod, self.env = saved
+        fns = [f for f in fns if not generic(f)]
+        self.extra += fns
+        if self.unfinished is None:
+            self.finish(d, fns)
+        else:
+            self.unfinished.append((d, fns))
+        return d
+
+    def finish(self, d, fns):
+        if d.kind == 'Class':
+            self.told(d, lambda: self.defaults(d))
+        for f in fns:                                         # the others are checked if something uses them
+            f.waiting = True
+            if '.' in f.name or f.name == '~':
+                self.need(f)
+
+    def need(self, f):
+        if getattr(f, 'waiting', False):
+            f.waiting = False
+            self.queue.append(f)
+
+    def generic_method(self, f):
+        recv = self.mod.scope.get(f.recv)
+        if recv is None or recv.kind not in ('Struct', 'Enum', 'Class'):
+            self.err(f"`{f.recv}` is not a struct or enum declared in this module", f.pos, "methods live in the same module as their type")
+        if f.name in recv.methods:
+            self.err(f"`{f.recv}` already has a method `{f.name}`", f.pos)
+        recv.methods[f.name] = f
+        has_self = bool(f.params) and f.params[0][0] == 'self'
+        t = f.params[0][1] if has_self else None
+        f.self_kind = None if not has_self else 'ptr' if t is not None and t.kind == 'TPtr' else 'val'
+        f.rparams, f.rret = [('self', NamedT(recv, recv.kind == 'Class' and f.const))] if has_self else [], None
+
+    def fn_instance(self, g, args, pos):
+        """A generic function with these types."""
+        key = (g, tuple(args))
+        f = self.instances.get(key)
+        if f is None:
+            env = self.type_env(g, args, pos)
+            f = self.instances[key] = Node('Fn', g.pos)
+            f.__dict__.update(g.__dict__)
+            f.name, f.tparams, f.env, f.origin, f.used = f"{g.name}<{', '.join(map(tstr, args))}>", [], env, g, pos
+            self.extra.append(f)
+            saved = self.mod, self.env
+            self.mod, self.env = g.mod, env
+            self.told(f, lambda: self.signature(f))
+            self.mod, self.env = saved
+            self.queue.append(f)
+        return f
+
+    def infer(self, f, args, pos, bound_self, given):
+        """The types for a generic function, from what it is called with. Leaves the arguments in `given`, checked."""
+        params, known = f.params[1:] if bound_self else f.params, {}
+        shown = f"{f.recv}.{f.name}" if f.recv else f.name
+        if len(args) != len(params):
+            self.err(f"`{shown}` takes {len(params)} argument(s), got {len(args)}", pos)
+        late = []                                             # a literal is what the others want
+        for i, (a, (_, pt, _)) in enumerate(zip(args, params)):
+            if pt is None:
+                continue
+            open_ = any(n.kind == 'TName' and n.path[0] in f.tparams and n.path[0] not in known for n in nodes(pt))
+            if not open_:
+                saved = self.mod, self.env
+                self.mod, self.env = f.mod, {**f.env, **known}
+                t = self.rtype(pt)
+                self.mod, self.env = saved
+                given[i] = self.ex(a, t)
+                continue
+            read = None                                       # a slice or an address that is only going to be read
+            if pt.kind == 'TConst' and (a.kind == 'SliceOf' or (a.kind == 'Un' and a.op == '&')):
+                read = JUST_READ if a.kind == 'SliceOf' else PtrT(VOID, True)
+            given[i] = v = self.ex(a, read)
+            if v.ty in (UINT, UFLOAT, NULLT):
+                late.append((pt, v, a))
+            else:
+                self.match_type(f, pt, v.ty, known)
+        for pt, v, a in late:
+            if v.ty != NULLT:
+                self.match_type(f, pt, self.concretize(v, a.pos).ty, known)
+        for name in f.tparams:
+            if name not in known:
+                self.err(f"can't tell what `{name}` is in `{shown}`", pos, f"say it: `{f.name}<{', '.join(['i32'] * len(f.tparams))}>(...)`")
+        return [known[name] for name in f.tparams]
+
+    def match_type(self, f, n, t, known):
+        """What the types of f have to be, if n is to be a t."""
+        if n.kind == 'TName':
+            if n.path[0] in f.tparams and len(n.path) == 1:
+                known.setdefault(n.path[0], t)
+        elif n.kind == 'TConst':
+            self.match_type(f, n.elem, replace(t, ro=False) if getattr(t, 'ro', False) else t, known)
+        elif n.kind == 'TOpt':
+            self.match_type(f, n.elem, t.elem if isinstance(t, OptT) else t, known)
+        elif (n.kind, type(t)) in (('TSlice', SliceT), ('TPtr', PtrT), ('TArray', ArrT)):
+            self.match_type(f, n.elem, t.elem, known)
+        elif n.kind == 'TResult' and isinstance(t, ResT):
+            self.match_type(f, n.val, t.val, known)
+            self.match_type(f, n.err, t.err, known)
+        elif n.kind == 'TFn' and isinstance(t, FnT) and len(n.params) == len(t.params):
+            for a, b in zip(n.params, t.params):
+                self.match_type(f, a, b, known)
+            if n.ret:
+                self.match_type(f, n.ret, t.ret, known)
+        elif n.kind == 'TInst' and isinstance(t, NamedT) and getattr(t.decl, 'origin', None):
+            saved, self.mod = self.mod, f.mod
+            g = self.lookup_type_path(n.path, n.pos, True)
+            self.mod = saved
+            if t.decl.origin is g:
+                for a, b in zip(n.args, t.decl.targs):
+                    self.match_type(f, a, b, known)
 
     # ---- builtins ----
     def parse_fmt(self, node):
@@ -1334,7 +1708,7 @@ class Checker:
                 parts.append(x)
                 continue
             a = next(rest)
-            v = self.concretize(self.ex(a), a.pos)
+            v = self.concretize(self.ex(a, JUST_READ if a.kind == 'SliceOf' else None), a.pos)
             if v.ty == VOID:
                 self.err("this produces no value to print", a.pos)
             self.check_spec(x, v.ty, a.pos)
@@ -1347,19 +1721,28 @@ class Checker:
         if spec in ('x', 'c'):
             if not is_int(t):
                 self.err(f"`{{{spec}}}` needs an integer, found {tstr(t)}", pos)
+        elif spec == 's':
+            if not isinstance(t, (SliceT, ArrT)) or t.elem != U8:
+                self.err(f"`{{s}}` needs bytes, as a slice or an array of u8, found {tstr(t)}", pos, "a `str` is written by `{}`" if t == STR else None)
         elif re.fullmatch(r'\.[0-9]+', spec):
             if len(spec) > 5 or int(spec[1:]) > 1000:
                 self.err(f"`{{{spec}}}` asks for more than 1000 decimals", pos)
             if not is_float(t):
                 self.err(f"`{{{spec}}}` needs a float, found {tstr(t)}", pos)
         else:
-            self.err(f"unknown format `{{{spec}}}`", pos, "C♭ v0 knows {}, {x}, {c} and {.N}")
+            self.err(f"unknown format `{{{spec}}}`", pos, "C♭ v0 knows {}, {x}, {c}, {s} and {.N}")
 
     def builtin_print(self, e, expect):
         return Print(VOID, e.pos, self.format_parts(e, False))
 
     def builtin_println(self, e, expect):
         return Print(VOID, e.pos, self.format_parts(e, True))
+
+    def builtin_format(self, e, expect):
+        if self.mod.unmanaged:
+            self.err("an `unmanaged` file can't use `format`", e.pos, "it makes a text, whose memory is counted")
+        self.makes_texts = True
+        return Format(STR, e.pos, self.format_parts(e, False))
 
     def builtin_panic(self, e, expect):
         if e.args and e.args[0].kind == 'Str':
@@ -1384,17 +1767,74 @@ class Checker:
             self.err("can't allocate void", e.pos)
         self.check_zero(t, "`alloc` gives all-zero elements, which", e.pos)
         n = self.coerce(self.ex(e.args[1], USIZE), USIZE, e.args[1].pos, "the count")
-        return Alloc(SliceT(t), e.pos, t, n)
+        return Alloc(SliceT(t), e.pos, t, n, not (e.callee.unmanaged or self.mod.unmanaged))
+
+    def builtin_malloc(self, e, expect):
+        if len(e.args) != 1:
+            self.err("malloc takes a number of bytes: `malloc(64)`", e.pos, "`alloc(T, n)` gives n elements of a type, as a []T")
+        return Malloc(RAW, e.pos, self.coerce(self.ex(e.args[0], USIZE), USIZE, e.args[0].pos, "the number of bytes"))
 
     def builtin_free(self, e, expect):
         if len(e.args) != 1:
-            self.err("free takes the slice that alloc returned", e.pos)
+            self.err("free takes one object, slice or rawptr", e.pos)
         v = self.ex(e.args[0])
+        if read_only(v.ty):
+            self.err(f"`free` would end the object, and a {tstr(v.ty)} can only be read", e.args[0].pos)
         if is_class(v.ty.elem if isinstance(v.ty, OptT) else v.ty):
             return End(VOID, e.pos, v)
+        if v.ty in (RAW, OptT(RAW)):
+            x = v
+            while isinstance(x, (Widen, Cast)):
+                x = x.value
+            if isinstance(x, (AddrOf, TextPtr)):
+                self.err("this isn't memory from malloc", e.args[0].pos, "a variable goes by itself, and so does a text")
+            if isinstance(x, Ticket) and read_only(x.obj.ty):
+                self.err(f"`free` would end the object, and a {tstr(x.obj.ty)} can only be read", e.args[0].pos)
+            return Free(VOID, e.pos, v)
         if not isinstance(v.ty, SliceT):
-            self.err(f"free takes an object, or a slice from alloc, found {tstr(v.ty)}", e.args[0].pos)
+            self.err(f"free takes an object, a slice from alloc, or a rawptr from malloc, found {tstr(v.ty)}", e.args[0].pos,
+                     "if this came from malloc, write `free(p as rawptr)`" if is_pointer(v.ty) else None)
+        if v.ty.ro:
+            self.err(f"`free` would end the memory, and a {tstr(v.ty)} can only be read", e.args[0].pos)
         return Free(VOID, e.pos, v)
+
+    def builtin_reinterpret(self, e, expect):
+        if len(e.args) != 2:
+            self.err("reinterpret takes a type and a pointer or an address: `reinterpret(*u8, p)`", e.pos)
+        to, v = self.rtype(e.args[0]), self.ex(e.args[1])
+        if v.ty == UINT:
+            v = self.concretize(v, e.args[1].pos)
+        f, word, literal = v.ty, (USIZE, U64), isinstance(v, IntLit)
+        if not is_pointer(to) and to not in word:
+            self.err(f"reinterpret gives a pointer, a `usize` or a `u64`, not a {tstr(to)}", e.args[0].pos, "it is for memory; `as` converts values")
+        if not is_pointer(f) and f not in word and not literal:
+            self.err(f"reinterpret takes a pointer, a `usize` or a `u64`, not a {tstr(f)}", e.args[1].pos, "it is for memory; `as` converts values")
+        if not is_pointer(f) and not is_pointer(to):
+            self.err("reinterpret is for pointers, and there is none here", e.pos, "`as` converts numbers")
+        if holds_counted(f, set()) or holds_counted(to, set()):
+            self.err(f"can't reinterpret {tstr(f)} as {tstr(to)}", e.pos, self.same_memory(f, to, False))
+        a, b = (t.elem if isinstance(t, OptT) else t for t in (f, to))
+        if isinstance(a, PtrT) and a.ro and isinstance(b, PtrT) and not b.ro:
+            self.err(f"can't reinterpret {tstr(f)} as {tstr(to)}", e.pos, "what is `const` stays `const`" + ("" if b == RAW else f": `{tstr(replace(b, ro=True))}`"))
+        return Cast(to, e.pos, v)
+
+    def builtin_pin(self, e, expect):
+        if len(e.args) != 1:
+            self.err("pin takes the object to keep", e.pos)
+        v = self.ex(e.args[0])
+        if isinstance(v.ty, OptT) and is_ref(v.ty):
+            self.may_be_null(v, e.args[0].pos)
+        if not is_class(v.ty):
+            self.err(f"pin takes an object, found {tstr(v.ty)}", e.args[0].pos)
+        return Ticket(RAW, e.pos, v, True)
+
+    def builtin_unpin(self, e, expect):
+        if len(e.args) != 1:
+            self.err("unpin takes the rawptr that pin gave", e.pos)
+        v = self.ex(e.args[0])
+        if v.ty not in (RAW, OptT(RAW)):
+            self.err(f"unpin takes the rawptr that pin gave, found {tstr(v.ty)}", e.args[0].pos)
+        return Unpin(VOID, e.pos, v)
 
     def builtin_sizeof(self, e, expect):
         if len(e.args) != 1:
@@ -1486,6 +1926,9 @@ class Checker:
 
     def st_Assign(self, s):
         lhs = self.ex_raw(s.lhs)
+        if getattr(lhs, 'use', None) and lhs.use.calls:
+            return self.assign_call(s, lhs.use)
+        lhs = self.place(lhs, s.pos)
         if not lhs.lv:
             self.err("can't assign to this", s.pos)
         if not lhs.mut:
@@ -1597,10 +2040,23 @@ class Checker:
             lo, hi = self.coerce(lo, t, s.iter.pos), self.coerce(hi, t, s.hi.pos)
             body, (var,) = self.loop_again(s.body, [(s.var, t)])
             return ForRange(s.pos, var, lo, hi, body)
-        v = self.deref_container(self.ex(s.iter), s.iter.pos)
+        v = self.deref_container(self.ex(s.iter, JUST_READ if s.iter.kind == 'SliceOf' else None), s.iter.pos)
         if not (v.ty == STR or isinstance(v.ty, (SliceT, ArrT))):
             self.err(f"can't loop over {tstr(v.ty)}", s.iter.pos, "for a range of numbers write `for i in 0..n`")
-        body, (idx, var) = self.loop_again(s.body, [(s.idx or '_', USIZE), (s.var, U8 if v.ty == STR else v.ty.elem)])
+        et = U8 if v.ty == STR else v.ty.elem
+        each = first = None
+        if s.ty:                            # `foreach (T x in xs)`: each element, and then x as a T
+            ty = self.rtype(s.ty)
+            if ty == VOID:
+                self.err("a variable can't be void", s.pos)
+            if ty != et:
+                each = Local('each', et, False)
+                first = self.coerce(LocalRef(et, s.pos, each, lv=True, mut=False), ty, s.pos)
+                et = ty
+        body, (idx, var) = self.loop_again(s.body, [(s.idx or '_', USIZE), (s.var, et)])
+        if each and var:
+            body.stmts.insert(0, Let(s.pos, var, first))
+            var = each
         return ForEach(s.pos, idx, var, v, body)
 
     def jump(self, s, word, node):
@@ -1698,9 +2154,9 @@ class Checker:
             c, d = (t.elem if isinstance(t, OptT) else t).decl, self.lookup_type_path(p.path, p.pos)
             if d.kind != 'Class':
                 self.err(f"`{p.name}` is not a class", p.pos)
-            if c not in d.line:
+            if not any(h in c.heirs for h in d.heirs):
                 self.err(f"a {c.name} is never a {d.name}", p.pos, f"`{d.name}` doesn't come from `{c.name}`")
-            for x in d.line:
+            for x in d.kinds:
                 if x in covered:
                     self.err(f"`{p.name}` is already handled by an earlier arm", p.pos,
                              f"every {d.name} is a {x.name}; put `{p.name}` first" if x is not d else None)
@@ -1709,7 +2165,7 @@ class Checker:
                 return d, []
             if len(p.binds) != 1:
                 self.err(f"`{p.name}` is one object, so the pattern gives it one name", p.pos)
-            return d, [(p.binds[0], NamedT(d), None)]
+            return d, [(p.binds[0], NamedT(d, read_only(t)), None)]
         if p.kind == 'PVariant':
             if on == 'result':
                 self.err("a match on an error union uses `ok(x)` and `err(e)` arms", p.pos)
@@ -1777,17 +2233,25 @@ class Checker:
 
     # ---- functions ----
     def function(self, f):
-        self.mod, self.cur_fn = f.mod, f
+        self.mod, self.cur_fn, self.env = f.mod, f, f.env
         owner = f.mod.scope[f.recv] if f.recv else None
         self.who = (f, owner) if owner else (f,)
         self.scopes, self.loops, self.in_defer = [{}], 0, 0
         self.known, self.never_known = set(), changed_elsewhere(f.body)
         params = [self.declare(pname, pt, False, pp) for (pname, pt), (_, _, pp) in zip(f.rparams, f.params)]
+        self.self_local = params[0] if owner and owner.kind == 'Class' and f.self_kind else None
         body = Block(f.body.pos, [self.stmt(x) for x in f.body.stmts], not self.terminates(f.body))
         fr = f.rret
         if body.falls and fr != VOID and not (isinstance(fr, ResT) and fr.val == VOID):
             self.err(f"`{f.name}` can reach its end without returning a {tstr(fr)}", f.body.end)
         return Function(f, params, body)
+
+
+def nesting(t):
+    """How deep the types of generics are inside each other in t."""
+    if isinstance(t, (PtrT, SliceT, ArrT, OptT)):
+        return 1 + nesting(t.elem)
+    return 1 + max(map(nesting, getattr(t.decl, 'targs', ())), default=0) if isinstance(t, NamedT) else 0
 
 
 def is_pointer(t):
@@ -1806,6 +2270,23 @@ def mentions_class(t, seen):
         d = t.decl
         return d.kind == 'Class' or any(mentions_class(ft, seen) for _, ft in
                                         (d.rfields if d.kind == 'Struct' else [f for _, fs in d.rvariants for f in fs]))
+    return False
+
+
+def holds_counted(t, seen):
+    """Does a t hold objects or slices, or lead to memory that does? Those are counted, so nobody may see that memory as something else."""
+    if is_view(t) or is_class(t):
+        return True
+    if isinstance(t, (PtrT, ArrT, OptT)):
+        return holds_counted(t.elem, seen)
+    if isinstance(t, ResT):
+        return holds_counted(t.val, seen) or holds_counted(t.err, seen)
+    if isinstance(t, FnT):
+        return any(holds_counted(p, seen) for p in (*t.params, t.ret))
+    if isinstance(t, NamedT) and t not in seen:
+        seen.add(t)
+        d = t.decl
+        return any(holds_counted(ft, seen) for _, ft in (d.rfields if d.kind == 'Struct' else [f for _, fs in d.rvariants for f in fs]))
     return False
 
 
@@ -1863,6 +2344,6 @@ def by_value(t):
     return [x for x in parts if isinstance(x, (NamedT, ArrT, ResT, SliceT))]
 
 
-def check(path):
+def check(path, **options):
     """The typed tree of the program whose entry module is at path."""
-    return Checker().check(path)
+    return Checker(**options).check(path)

@@ -1,0 +1,4 @@
+// expect-error: this is a `const []i32`, so nothing can be changed through it
+class Page { public n: [2]i32 = [1, 2] }
+fn f(p: const Page) { p.n[..][0] = 5; }
+fn main() { }

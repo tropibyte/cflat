@@ -1,0 +1,3 @@
+// expect-error: `free` would end the object, and a const Page can only be read
+class Page { public const fn f(self) { free(self); } }
+fn main() { }

@@ -1,0 +1,25 @@
+// SPEC K-8, K-29: `immutable` may be written with `mutable(...)`, in any order, and changes nothing.
+class Door {
+public:
+    mutable(Painter) a: i32 = 0,
+    immutable mutable(Painter) b: i32 = 0,
+    mutable(Painter) immutable c: i32 = 0,
+    mutable(Painter, repaint) public immutable d: i32 = 0,
+    immutable: i32 = 1, mutable: i32 = 2, final: i32 = 3,               // names like any other
+    property mutable(Painter) immutable e = a;
+    immutable property mutable(Painter) f = a;
+}
+class Painter { public fn paint(self, d: Door) { d.a += 1; d.b += 2; d.c += 3; d.d += 4; d.e += 10; d.f += 10; } }
+class Words { x: i32 = 5, public: property final = x; property immutable = x; property mutable = x; }
+fn repaint(d: Door) { d.d = 40; }
+fn main() {
+    let d = new Door{};
+    new Painter{}.paint(d);
+    println("{}", d);
+    repaint(d);
+    d.final += d.immutable + d.mutable;
+    println("{} {}", d.d, d.final);
+    let w = new Words{};
+    w.final += 1;
+    println("{} {}", w.immutable, w.mutable);
+}

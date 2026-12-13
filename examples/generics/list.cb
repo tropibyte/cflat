@@ -1,0 +1,55 @@
+// A list that grows. What is in it can be any type: numbers, texts, structs, objects.
+
+pub class List<T> {
+    data: []T = zero,                       // room for more than there is
+public:
+    immutable len: usize = 0,
+
+    fn of(xs: const []T) -> List<T> {
+        let l = new List<T>{};
+        for x in xs { l.add(x); }
+        return l;
+    }
+    fn add(self, x: T) {
+        if self.len == self.data.len {
+            let bigger = alloc(T, self.data.len * 2 + 4);
+            for i, old in self.data { bigger[i] = old; }
+            self.data = bigger;
+        }
+        self.data[self.len] = x;
+        self.len += 1;
+    }
+    fn pop(self) -> T {
+        assert(self.len > 0);
+        self.len -= 1;
+        let x = self.data[self.len];
+        self.data[self.len] = zero;         // the list lets go of it
+        return x;
+    }
+    const fn at(self, i: usize) -> T { return self.items()[i]; }
+    fn set(self, i: usize, x: T) { self.data[..self.len][i] = x; }
+    const fn items(self) -> const []T { return self.data[..self.len]; }      // for `for x in list.items()`
+    const fn map<U>(self, f: fn(T) -> U) -> List<U> {
+        let out = new List<U>{};
+        for x in self.items() { out.add(f(x)); }
+        return out;
+    }
+    const fn where(self, f: fn(T) -> bool) -> List<T> {
+        let out = new List<T>{};
+        for x in self.items() { if f(x) { out.add(x); } }
+        return out;
+    }
+    fn sort(self, before: fn(T, T) -> bool) {                                // one after the other into its place
+        for i in 1..self.len {
+            let x = self.data[i];
+            var k = i;
+            while k > 0 && before(x, self.data[k - 1]) { self.data[k] = self.data[k - 1]; k -= 1; }
+            self.data[k] = x;
+        }
+    }
+    clone(from) {
+        let own = alloc(T, from.data.len);
+        for i, x in from.data { own[i] = x; }
+        self.data = own;
+    }
+}

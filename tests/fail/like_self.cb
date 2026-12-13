@@ -1,0 +1,4 @@
+// expect-error: `A` would be like itself
+class A like B { }
+class B like A { }
+fn main() { }

@@ -1,0 +1,2 @@
+// expect-error: can't loop over i32
+fn main() { let n = 3; foreach (var i in n) { println("{}", i); } }

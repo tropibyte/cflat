@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "C♭ in the browser",
+  "description": "Runs the C♭ scripts of pages that don't bring cflat.js, and your own C♭ scripts on the sites you choose.",
+  "version": "0.1",
+  "permissions": ["scripting", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [{ "matches": ["<all_urls>"], "js": ["look.js"], "run_at": "document_end" }],
+  "options_page": "scripts.html",
+  "action": { "default_title": "Your C♭ scripts" },
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" }
+}

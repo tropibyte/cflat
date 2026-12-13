@@ -1,0 +1,3 @@
+// expect-error: a generic class can't have virtual functions, because no class can come from it
+class A<T> { virtual fn f(self) { } }
+fn main() { }

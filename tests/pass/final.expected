@@ -1,0 +1,6 @@
+Kids{balance: 10, number: "K-1", limit: 100, notes: 0, opened: "today"} 0 5
+fixed too fixed too
+closed 1 today
+no
+90 4
+Alike{balance: 8, number: "closed", limit: 1, notes: 1, opened: "never"} 0

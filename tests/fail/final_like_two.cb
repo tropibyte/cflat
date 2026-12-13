@@ -1,0 +1,6 @@
+// expect-error: both bring a function `f`, and it is final in `B`, so `D` can't be both
+class A { public virtual fn f(self) { } }
+class B : A { public final override fn f(self) { } }
+class C : A { public override fn f(self) { } }
+class D like B, C { }
+fn main() { }

@@ -1,0 +1,4 @@
+// expect-error: a `A` already is a `P`
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A : P like P { }
+fn main() { }

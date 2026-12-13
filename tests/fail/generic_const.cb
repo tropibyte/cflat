@@ -1,0 +1,3 @@
+// expect-error: type mismatch for argument `xs` of `put<i32>`: expected []i32, found const []i32
+fn put<T>(xs: []T, x: T) { xs[0] = x; }
+fn main() { let a = [1, 2]; put(a[..], 3); }

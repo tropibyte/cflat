@@ -1,6 +1,6 @@
 // expect-panic: null_from_c.cb:5: null pointer
 struct Node { value: i32 }
 fn main() {
-    let p = 0 as *Node;             // made from a number, as C functions may give it: caught when it is used
+    let p = reinterpret(*Node, 0);             // made from a number, as C functions may give it: caught when it is used
     println("{}", p.value);
 }

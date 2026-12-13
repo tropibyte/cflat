@@ -1,0 +1,13 @@
+0.00 true 273.15
+50.00 false 323.15 6
+1.50 7
+(log 0 is gone)
+7
+(log 1 is gone)
+made 1
+Pt{x: 105, y: 8} [1, 42, 3] 106
+Pt{x: -1, y: -2} 42
+named circle
+circle 5.0 Circle{at: Pt{x: -1, y: -2}, items: [1, 42, 3], name_: "circle", r: 2.5}
+1 42 3 Words{get: 3, set: 2, like: 3, property: 4}
+(log 7 is gone)

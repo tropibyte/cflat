@@ -64,6 +64,15 @@ static const char* handle(void* user, const cflat_value* a, int n, cflat_value* 
     *r = cflat_bool(1);
     return NULL;
 }
+/* A host that keeps what a script gives it, and hands it back later. */
+static void* stored;
+static const char* store(void* user, const cflat_value* a, int n, cflat_value* r)
+{
+    (void)user;
+    if (n == 1) stored = a[0].data;
+    else *r = cflat_pointer(stored);
+    return NULL;
+}
 static const char* magnitude(void* user, const cflat_value* a, int n, cflat_value* r)
 {
     (void)user; (void)n;
@@ -99,7 +108,7 @@ static const char* const SCRIPT =
     "var clicks = 0;\n"
     "var kept: str = \"\";\n"
     "extern fn twice(x: i32) -> i32; extern fn again(x: i32) -> i32; extern fn wrong() -> u8;\n"
-    "extern fn handle() -> *void; extern fn is_handle(p: *void) -> bool; extern fn reload();\n"
+    "extern fn handle() -> rawptr; extern fn is_handle(p: rawptr) -> bool; extern fn reload();\n"
     "fn on_click() { clicks += 1; println(\"click {}\", clicks); card.go_to(\"Home\"); }\n"
     "fn add(a: i32, b: u8) -> i32 { return a + b; }\n"
     "fn half(x: f32) -> f32 { return x / 2.0; }\n"
@@ -121,15 +130,15 @@ static const char* const SCRIPT =
     "fn read_field() -> usize { kept = card.text(); return kept.len; }\n"
     "fn read_kept() -> u8 { return kept[0]; }\n"
     "fn handles() -> bool { return is_handle(handle()); }\n"
-    "fn follow() -> u8 { return *(handle() as *u8); }\n"
+    "fn follow() -> u8 { return *reinterpret(*u8, handle()); }\n"
     "fn do_reload() { reload(); }\n"
     "extern fn hold(f: fn(i32) -> i32) -> fn(i32) -> i32; extern fn abs(n: i32) -> i32; fn neg(n: i32) -> i32 { return -n; }\n"
     "fn give() -> bool { let f = hold(neg); return f == neg && f(3) == -3; } fn give_abs() -> i32 { return hold(abs)(-4); }\n"
-    "extern fn maybe(f: ?fn(i32) -> i32, p: ?*void) -> ?fn(i32) -> i32; extern fn nothing() -> *void;\n"
+    "extern fn maybe(f: ?fn(i32) -> i32, p: ?rawptr) -> ?fn(i32) -> i32; extern fn nothing() -> rawptr;\n"
     "fn give_none() -> bool { return maybe(nullptr, nullptr) == nullptr; } fn give_some() -> i32 { let f = maybe(neg, handle()); if f != nullptr { return f(4); } return 0; }\n"
-    "fn get_nothing() { nothing(); } fn opt(f: ?fn(i32) -> i32, p: ?*void) -> i32 { if f == nullptr { return 0; } if p == nullptr { return 1; } return f(2); }\n"
+    "fn get_nothing() { nothing(); } fn opt(f: ?fn(i32) -> i32, p: ?rawptr) -> i32 { if f == nullptr { return 0; } if p == nullptr { return 1; } return f(2); }\n"
     " fn use(f: fn(i32) -> i32, n: i32) -> i32 { return f(n); } fn other() { } fn get_other() -> fn() { return other; }\n"
-    "fn forge(n: usize) -> i32 { var f = neg; *((&f) as *usize) = n; return f(5); }\n"
+    "fn forge(n: usize) -> i32 { var f = neg; *reinterpret(*usize, &f) = n; return f(5); }\n"
     "var slice: []u8 = zero; fn keep_slice(s: []u8) { slice = s; } fn read_slice() -> u8 { return slice[0]; }\n"
     "struct Tree { kids: []Tree } fn knot() { let t = alloc(Tree, 1); t[0].kids = t; println(\"{}\", t[0]); }\n"
     "pub fn shown(a: []u8, b: long) -> bool ! E { return true; } pub fn quiet() { }\n";
@@ -225,7 +234,7 @@ static void trouble(cflat* cf)
     CHECK(cflat_call(cf, "use", two, 2, &r) == CFLAT_MISUSE && SAYS("is a fn(), not a fn(i32) -> i32"));
     CHECK(cflat_call(cf, "give_some", NULL, 0, &r) == CFLAT_OK && r.n.i == -4);
     two[0] = held; two[1] = cflat_pointer(NULL);
-    CHECK(cflat_call(cf, "opt", two, 2, &r) == CFLAT_OK && r.n.i == 1);               /* NULL for a ?*void */
+    CHECK(cflat_call(cf, "opt", two, 2, &r) == CFLAT_OK && r.n.i == 1);               /* NULL for a ?rawptr */
     two[1] = cflat_pointer(where);
     CHECK(cflat_call(cf, "opt", two, 2, &r) == CFLAT_OK && r.n.i == -2);
     two[0].kind = CFLAT_VOID;                                                         /* nothing at all is nullptr too */
@@ -233,7 +242,7 @@ static void trouble(cflat* cf)
     CHECK(cflat_call(cf, "give_none", NULL, 0, &r) == CFLAT_OK && r.n.i == 1 && held.n.u == 0 && cflat_call_function(cf, held, a, 1, &r) == CFLAT_MISUSE);
     two[0] = held; two[1] = cflat_int(1);
     CHECK(cflat_call(cf, "use", two, 2, &r) == CFLAT_MISUSE && SAYS("no function, which a fn(i32) -> i32 can't be"));
-    CHECK(cflat_call(cf, "get_nothing", NULL, 0, &r) == CFLAT_PANIC && SAYS("the host's `nothing` returned a null pointer, which a *void can't be: ?*void can"));
+    CHECK(cflat_call(cf, "get_nothing", NULL, 0, &r) == CFLAT_PANIC && SAYS("the host's `nothing` returned a null pointer, which a rawptr can't be: ?rawptr can"));
     for (i = 0; i < 300; i++) {                                                  /* a made-up function value is harmless */
         a[0] = cflat_uint(i < 200 ? (uint64_t)i : (uint64_t)1 << (i % 64));
         s = cflat_call(cf, "forge", a, 1, &r);
@@ -273,20 +282,35 @@ static void loading(cflat* cf)
           && cflat_call(cf, "f", NULL, 0, &r) == CFLAT_OK && r.n.f == 4 && strcmp(out, "p\n") == 0);
 }
 
-/* A script that makes up pointers and lengths can fail, but it can't reach anything. */
+/* A script that makes up pointers and lengths can fail, but it can't reach anything. `reinterpret` refuses slices and objects, so these
+   are reached by their addresses: each lies right after a number whose address the script can have. */
 static const char* const HOSTILE =
     "extern fn strlen(s: *u8) -> usize;\n"
-    "fn good() -> usize { let s = alloc(u8, 16); return s.ptr as usize; }\n"
-    "fn gone() -> usize { let s = alloc(u8, 16); free(s); return s.ptr as usize; }\n"
-    "fn local() -> usize { var x: i64 = 1; return (&x) as usize; }\n"
-    "fn literal() -> usize { return c\"text\" as usize; }\n"
-    "fn peek(p: usize) -> u64 { return *(p as *u64); }\n"
-    "fn poke(p: usize) { *(p as *u64) = 0x4141414141414141; }\n"
-    "fn big(p: usize) -> [40]u64 { return *(p as *[40]u64); }\n"
-    "fn len(p: usize) -> usize { return strlen(p as *u8); }\n"
-    "fn slice(p: usize, n: usize) -> []u8 { var s: []u8 = zero; let w = (&s) as *[2]usize; w[0] = p; w[1] = n; return s; }\n"
-    "fn wide(p: usize, n: usize) -> [][9]u32 { var s: [][9]u32 = zero; let w = (&s) as *[2]usize; w[0] = p; w[1] = n; return s; }\n"
-    "fn text(p: usize, n: usize) -> str { var s: str = \"\"; let w = (&s) as *[2]usize; w[0] = p; w[1] = n; return s; }\n"
+    "fn good() -> usize { let s = unmanaged alloc(u8, 16); return reinterpret(usize, s.ptr); }\n"
+    "struct FO { w: [3]usize, s: []?Obj } struct FB { w: [3]usize, s: []u8 } struct FW { w: [3]usize, s: [][9]u32 } struct FT { w: [3]usize, s: str } struct FR { w: usize, o: ?Obj }\n"
+    "fn after(w: *[3]usize) -> *[3]usize { return reinterpret(*[3]usize, reinterpret(usize, w) + 24); }\n"
+    "var kept: []?Obj = zero; class Obj { public: n: i32 = 5, ~Obj() { self.n = 0; } }\n"
+    "fn counted() -> usize { kept = alloc(?Obj, 2); kept[0] = new Obj{}; var f = FO{w: zero, s: kept}; return after(&f.w)[0]; }\n"
+    "fn object() -> usize { kept = alloc(?Obj, 2); kept[0] = new Obj{}; var f = FR{w: 0, o: kept[0]}; return *reinterpret(*usize, reinterpret(usize, &f.w) + 8); }\n"
+    "fn forged(p: usize, n: usize, own: usize) -> []?Obj { var f: FO = zero; let w = after(&f.w); w[0] = p; w[1] = n; w[2] = own; return f.s; }\n"
+    "fn forged_text(p: usize, n: usize, own: usize) -> str { var f: FT = zero; let w = after(&f.w); w[0] = p; w[1] = n; w[2] = own; return f.s; }\n"
+    "fn forged_at(p: usize, n: usize, own: usize) -> i32 { let o = forged(p, n, own)[0]; if o != nullptr { return o.n; } return 0; }\n"
+    "fn forged_set(p: usize, n: usize, own: usize) { forged(p, n, own)[0] = new Obj{}; }\n"
+    "fn forged_show(p: usize, n: usize, own: usize) { if n < 100000 { print(\"{}\", forged(p, n, own)); } }\n"
+    "fn forged_drop(p: usize, n: usize, own: usize) { free(forged(p, n, own)); }\n"
+    "fn gone() -> usize { let s = alloc(u8, 16); free(s); return reinterpret(usize, s.ptr); }\n"
+    "fn local() -> usize { var x: i64 = 1; return reinterpret(usize, &x); }\n"
+    "fn literal() -> usize { return reinterpret(usize, c\"text\"); }\n"
+    "fn peek(p: usize) -> u64 { return *reinterpret(*u64, p); }\n"
+    "fn poke(p: usize) { *reinterpret(*u64, p) = 0x4141414141414141; }\n"
+    "fn big(p: usize) -> [40]u64 { return *reinterpret(*[40]u64, p); }\n"
+    "fn len(p: usize) -> usize { return strlen(reinterpret(*u8, p)); }\n"
+    "fn redeem(p: usize) -> i32 { let o = reinterpret(rawptr, p) as ?Obj; if o != nullptr { return o.n; } return 0; }\n"
+    "fn drop_raw(p: usize) { free(reinterpret(rawptr, p)); }\n"
+    "fn let_go(p: usize) { unpin(reinterpret(rawptr, p)); }\n"
+    "fn slice(p: usize, n: usize) -> []u8 { var f: FB = zero; let w = after(&f.w); w[0] = p; w[1] = n; return f.s; }\n"
+    "fn wide(p: usize, n: usize) -> [][9]u32 { var f: FW = zero; let w = after(&f.w); w[0] = p; w[1] = n; return f.s; }\n"
+    "fn text(p: usize, n: usize) -> str { return forged_text(p, n, 0); }\n"
     "fn at(p: usize, n: usize) -> u8 { return slice(p, n)[n - 1]; }\n"
     "fn at_wide(p: usize, n: usize) -> u32 { return wide(p, n)[n - 1][8]; }\n"
     "fn set_wide(p: usize, n: usize) { wide(p, n)[n - 1][8] = 7; }\n"
@@ -294,9 +318,39 @@ static const char* const HOSTILE =
     "fn show_text(p: usize, n: usize) { if n < 100000 || n > 1000000000 { print(\"{}\", text(p, n)); } }\n"
     "fn same(p: usize, n: usize) -> bool { return text(p, n) == text(p + 1, n); }\n"
     "fn drop(p: usize, n: usize) { free(slice(p, n)); }\n"
-    "fn tag(p: usize, n: usize) { enum_at(p as *E); }\n"
+    "fn tag(p: usize, n: usize) { enum_at(reinterpret(*E, p)); }\n"
     "enum E { A(x: u64), B }\n"
     "fn enum_at(p: *E) { print(\"{}\", *p); match *p { A(x) => print(\"{}\", x); B => {} } }\n";
+
+static void tickets(cflat* cf)
+{
+    cflat_value r;
+    cflat_provide(cf, "store", store, NULL);
+    cflat_provide(cf, "fetch", store, NULL);
+    CHECK(cflat_load(cf, "tickets", "extern fn store(p: rawptr); extern fn fetch() -> ?rawptr;\n"
+        "class Job { public: n: i32, ~Job() { gone += 1; } } class Other { }\n"
+        "var gone: i32 = 0; var kept: ?Job = nullptr;\n"
+        "fn lend() { let j = new Job{n: 5}; kept = j; store(j as rawptr); } fn lend_const() { let j = kept; if j != nullptr { store((j as const Job) as rawptr); } }\n"
+        "fn give() { store(pin(new Job{n: 6})); } fn forget() { kept = nullptr; } fn take() { let t = fetch(); unpin(t); }\n"
+        "fn look() -> i32 { if fetch() as ?Other != nullptr { return -2; } let j = fetch() as ?Job; if j == nullptr { return -1; } return j.n; }\n"
+        "fn ended() -> i32 { return gone; }") == CFLAT_OK);
+#define LOOK(want) CHECK(cflat_call(cf, "look", NULL, 0, &r) == CFLAT_OK && r.n.i == (want))
+    CHECK(cflat_call(cf, "lend", NULL, 0, NULL) == CFLAT_OK && stored);
+    LOOK(5);
+    CHECK(cflat_call(cf, "lend_const", NULL, 0, NULL) == CFLAT_OK);
+    LOOK(-1);                                                                      /* it was `const`, and stays so */
+    CHECK(cflat_call(cf, "lend", NULL, 0, NULL) == CFLAT_OK);
+    CHECK(cflat_call(cf, "forget", NULL, 0, NULL) == CFLAT_OK);
+    LOOK(-1);
+    CHECK(cflat_call(cf, "give", NULL, 0, NULL) == CFLAT_OK);
+    LOOK(6);
+    CHECK(cflat_call(cf, "take", NULL, 0, NULL) == CFLAT_OK);
+    LOOK(-1);
+    CHECK(cflat_call(cf, "ended", NULL, 0, &r) == CFLAT_OK && r.n.i == 3);
+    CHECK(cflat_call(cf, "take", NULL, 0, NULL) == CFLAT_PANIC && SAYS("unpin: this isn't pinned"));
+    stored = &r;                                                                   /* anything else that the host has */
+    LOOK(-1);
+}
 
 static uint64_t rnd(void)
 {
@@ -308,7 +362,7 @@ static uint64_t rnd(void)
 static void hostile(cflat* cf)
 {
     static const char* const sources[] = {"good", "gone", "local", "literal"};
-    static const char* const one[] = {"peek", "poke", "big", "len"};
+    static const char* const one[] = {"peek", "poke", "big", "len", "redeem", "let_go", "drop_raw"};
     static const char* const two[] = {"slice", "wide", "text", "at", "at_wide", "set_wide", "show", "show_text", "same", "drop", "tag"};
     uint64_t seeds[4];
     cflat_value a[2], r;
@@ -334,7 +388,7 @@ static void hostile(cflat* cf)
         a[0] = cflat_uint(p);
         a[1] = cflat_uint(n);
         out_len = 0;
-        if (rnd() % 3 == 0) s = cflat_call(cf, one[rnd() % 4], a, 1, &r);
+        if (rnd() % 3 == 0) s = cflat_call(cf, one[rnd() % 7], a, 1, &r);
         else s = cflat_call(cf, two[rnd() % 11], a, 2, &r);
         if (s == CFLAT_OK) ok++;
         else if (s == CFLAT_PANIC) stopped++;
@@ -346,6 +400,30 @@ static void hostile(cflat* cf)
         }
     }
     CHECK(other == 0 && ok > 1000 && stopped > 1000);
+    ok = stopped = other = 0;
+    for (i = 0; i < 300000; i++) {                                               /* the same, with a made up owner of the memory */
+        static const char* const from[] = {"good", "gone", "counted", "object"};
+        static const char* const three[] = {"forged", "forged_at", "forged_set", "forged_show", "forged_drop", "forged_text"};
+        cflat_value b[3];
+        int k;
+        if (i % 64 == 0) for (k = 0; k < 4; k++) { seeds[k] = 0; if (cflat_call(cf, from[k], NULL, 0, &r) == CFLAT_OK) seeds[k] = r.n.u; }
+        if (i % 4096 == 0) CHECK(cflat_load(cf, "hostile", HOSTILE) == CFLAT_OK);
+        b[0] = cflat_uint(seeds[rnd() % 4] + (rnd() % 3 ? 0 : rnd() % 32));
+        b[1] = cflat_uint(rnd() % 3 ? rnd() % 4 : rnd() >> (rnd() % 64));
+        b[2] = cflat_uint(rnd() % 8 ? seeds[rnd() % 4] : rnd() % 2 ? 0 : seeds[rnd() % 4] ^ (uint64_t)1 << (rnd() % 64));
+        out_len = 0;
+        s = cflat_call(cf, three[rnd() % 6], b, 3, &r);
+        if (s == CFLAT_OK) ok++;
+        else if (s == CFLAT_PANIC) stopped++;
+        else other++;
+        if (s == CFLAT_OK && (r.kind == CFLAT_SLICE || r.kind == CFLAT_TEXT) && r.len) {
+            volatile char c = ((char*)r.data)[0];
+            c = ((char*)r.data)[r.len * r.size - 1];
+            (void)c;
+        }
+    }
+    CHECK(other == 0 && ok > 1000 && stopped > 1000);
+    CHECK(cflat_load(cf, "hostile", HOSTILE) == CFLAT_OK);
     CHECK(cflat_call(cf, "good", NULL, 0, &r) == CFLAT_OK);
 }
 
@@ -405,6 +483,49 @@ static void objects(cflat* cf)
     }
 }
 
+/* Memory from alloc: a slice that a call returns stays until the next one, and what the host is given is let go. */
+static const char* look(void* user, const cflat_value* a, int n, cflat_value* r)
+{
+    (void)user; (void)n;
+    *r = cflat_int(a[0].kind == CFLAT_SLICE && a[0].len ? ((int32_t*)a[0].data)[a[0].len - 1] : -1);
+    return NULL;
+}
+static void memory(cflat* cf)
+{
+    static const char* const src =
+        "extern fn look(xs: []i32) -> i32;\n"
+        "class Tag { public: n: i32, ~Tag() { print(\"bye {} \", self.n); } }\n"
+        "var kept: []i32 = zero;\n"
+        "fn make(n: i32) -> []i32 { let s = alloc(i32, 3); for i in 0..3 { s[i as usize] = n + i; } return s; }\n"
+        "fn maybe(n: i32) -> []i32 ! i32 { if n < 0 { return err n; } return make(n)[1..]; }\n"
+        "fn give(n: i32) -> []?Tag { let t = alloc(?Tag, 1); t[0] = new Tag{n: n}; return t; }\n"
+        "fn ask(n: i32) -> i32 { let f = look; return look(make(n)) + f(make(n * 10)); }\n"
+        "fn keep(n: i32) { kept = make(n); }\n"
+        "fn get() -> []i32 { return kept; }\n"
+        "fn end() { free(kept); }\n"
+        "fn big() -> []i32 { return alloc(i32, 1000000); }\n"
+        "fn quiet() { }\n";
+    cflat_value v = cflat_int(7), r;
+    int i;
+    cflat_provide(cf, "look", look, NULL);
+    cflat_set_limit(cf, 0);
+    CHECK(cflat_load(cf, "memory", src) == CFLAT_OK);
+    CHECK(cflat_call(cf, "make", &v, 1, &r) == CFLAT_OK && r.kind == CFLAT_SLICE && r.len == 3 && r.size == 4 && ((int32_t*)r.data)[2] == 9);
+    CHECK(cflat_call(cf, "maybe", &v, 1, &r) == CFLAT_OK && r.len == 2 && ((int32_t*)r.data)[1] == 9);
+    v = cflat_int(-4);
+    CHECK(cflat_call(cf, "maybe", &v, 1, &r) == CFLAT_ERROR && SAYS("-4"));
+    v = cflat_int(2);
+    CHECK(cflat_call(cf, "ask", &v, 1, &r) == CFLAT_OK && r.n.i == 4 + 22);
+    out_len = 0; out[0] = 0;
+    CHECK(cflat_call(cf, "give", &v, 1, &r) == CFLAT_OK && r.kind == CFLAT_SLICE && !strcmp(out, ""));
+    CHECK(cflat_call(cf, "quiet", NULL, 0, NULL) == CFLAT_OK && !strcmp(out, "bye 2 "));
+    CHECK(cflat_call(cf, "keep", &v, 1, NULL) == CFLAT_OK);
+    for (i = 0; i < 3; i++) CHECK(cflat_call(cf, "get", NULL, 0, &r) == CFLAT_OK && r.len == 3 && ((int32_t*)r.data)[0] == 2);
+    CHECK(cflat_call(cf, "end", NULL, 0, NULL) == CFLAT_OK);
+    CHECK(cflat_call(cf, "get", NULL, 0, &r) == CFLAT_PANIC && SAYS("memory that was freed"));
+    for (i = 0; i < 2000; i++) CHECK(cflat_call(cf, "big", NULL, 0, &r) == CFLAT_OK && r.len == 1000000);       /* 8 GB, if it stayed */
+}
+
 int main(void)
 {
     cflat* cf = cflat_new();
@@ -426,8 +547,10 @@ int main(void)
     language(cf);
     trouble(cf);
     loading(cf);
+    tickets(cf);
     hostile(cf);
     objects(cf);
+    memory(cf);
     cflat_free(cf);
     printf("%d of %d host checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;

@@ -1,0 +1,4 @@
+// expect-error: its function `go` has no body
+class P { public: virtual fn go(self); }
+class A like P { }
+fn main() { let a = new A{}; a.go(); }

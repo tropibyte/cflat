@@ -1,0 +1,2 @@
+// expect-error: cannot implicitly convert i32 to u8
+fn main() { let xs = [1, 2]; foreach (u8 x in xs) { println("{}", x); } }

@@ -1,0 +1,4 @@
+// expect-error: a `Log` can't be cloned: `File` has a destructor and no `clone(from)`
+class File { ~File() { } }
+class Log : File { clone(from) { } ~Log() { } }
+fn main() { let f = new Log{}; let g = f.clone(); }

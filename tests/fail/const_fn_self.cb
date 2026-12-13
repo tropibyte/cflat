@@ -1,0 +1,3 @@
+// expect-error: this is a `const Page`, so `Page.n` can't be changed through it
+class Page { n: i32 = 0, public const fn f(self) { let me = self; me.n = 1; } }
+fn main() { }

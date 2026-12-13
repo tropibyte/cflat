@@ -1,0 +1,4 @@
+// expect-error: this is a `const []Pt`, so nothing can be changed through it
+struct Pt { x: i32, y: [2]i32 }
+fn f(xs: const []Pt) { xs[0].y[1] += 1; }
+fn main() { }

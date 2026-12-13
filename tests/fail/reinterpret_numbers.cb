@@ -1,0 +1,2 @@
+// expect-error: reinterpret is for pointers, and there is none here
+fn main() { let f = reinterpret(usize, 5); }

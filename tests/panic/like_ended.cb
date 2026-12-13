@@ -1,0 +1,4 @@
+// expect-panic: this Rhombus has ended
+class Rhombus { public: angle: f64 = 1.0, other: i32 = 0, virtual fn skew(self, a: f64) { self.angle = a; } }
+class Gem like Rhombus { public: angle: f64 = 2.0, pad: i32 = 2, other: i32 = 1 }
+fn main() { let g: Rhombus = new Gem{}; free(g); println("{}", g.angle); }

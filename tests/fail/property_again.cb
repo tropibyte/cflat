@@ -1,0 +1,5 @@
+// expect-error: `B`, which `A` comes from, already answers for `P.w`
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class B like P { public: w: i32 = 1 }
+class A : B { v: i32 = 1, property P.w = v; }
+fn main() { }

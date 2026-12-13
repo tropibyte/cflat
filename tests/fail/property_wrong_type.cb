@@ -1,0 +1,4 @@
+// expect-error: `P.w` is a i32, and `v` a str
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { v: str = "", property P.w = v; }
+fn main() { }

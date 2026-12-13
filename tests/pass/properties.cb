@@ -1,0 +1,71 @@
+// SPEC K-28 to K-30: properties.
+struct Pt { x: i32, y: i32 }
+fn Pt.move(self: *Pt) { self.x += 100; }
+class Log { public: n: i32, ~Log() { println("(log {} is gone)", self.n); } }
+
+class Temperature {
+    kelvin: f64 = 273.15,
+    reads: i32 = 0,
+    log_: Log,
+public:
+    property celsius: f64 {
+        get { self.reads += 1; return self.kelvin - 273.15; }
+        set(c) { self.kelvin = c + 273.15; }
+    }
+    property freezing: bool { get { return self.celsius <= 0.0; } }      // no `set`: it can't be changed
+    immutable property raw = kelvin;                                     // another name, that others can only read
+    property immutable count = reads,
+    property log = log_;
+    fn reset(self) { self.raw = 0.0; self.celsius += 1.5; }
+    fn fresh(n: i32) -> Temperature { return new Temperature{log_: new Log{n: n}}; }
+}
+
+class Shape {
+    at: Pt = Pt{x: 0, y: 0},
+    items: [3]i32 = [1, 2, 3],
+    name_: str = "shape",
+public:
+    property where = at;
+    property list = items;
+    property name: str { get { return self.name_; } set(s) { self.name_ = s; println("named {}", s); } }
+    property corner: Pt { get { return Pt{x: self.at.x + 1, y: self.at.y + 1}; } set(p) { self.at = p; } }
+    property double: fn(i32) -> i32 { get { return twice; } }
+}
+class Circle : Shape { public: r: f64 = 1.0, property size: f64 { get { return self.r * 2.0; } set(s) { self.r = s / 2.0; } } }
+fn twice(n: i32) -> i32 { return n * 2; }
+
+var made = 0;
+fn make() -> Temperature { made += 1; return Temperature.fresh(made); }
+var property = 3;                                                        // a name like any other
+struct Words { get: i32, set: i32, like: i32, property: i32 }
+
+fn main() {
+    let t = Temperature.fresh(0);
+    println("{.2} {} {.2}", t.celsius, t.freezing, t.raw);
+    t.celsius = 20.0;
+    t.celsius += 5.0;
+    t.celsius = t.celsius * 2.0;
+    println("{.2} {} {.2} {}", t.celsius, t.freezing, t.raw, t.count);
+    t.reset();
+    println("{.2} {}", t.raw, t.count);
+    t.log = new Log{n: 7};
+    println("{}", t.log.n);
+    make().celsius += 1.0;                                               // the object is found once
+    println("made {}", made);
+
+    let c = new Circle{};
+    c.where.x = 5;                                                       // part of a field, by its other name
+    c.where.move();
+    c.list[1] += 40;
+    let p = &c.where.y;
+    *p = 8;
+    println("{} {} {}", c.where, c.list, c.corner.x);
+    c.corner = Pt{x: -1, y: -2};
+    println("{} {}", c.where, c.double(21));
+    c.name = "circle";
+    c.size += 3.0;
+    println("{} {} {}", c.name, c.size, c);
+    foreach (var n in c.list) { print("{} ", n); }
+    let w = Words{get: property, set: 2, like: 3, property: 4};
+    println("{}", w);
+}

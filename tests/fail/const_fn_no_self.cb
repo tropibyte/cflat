@@ -1,0 +1,3 @@
+// expect-error: a `const fn` needs `self`
+class Page { public const fn f() { } }
+fn main() { }

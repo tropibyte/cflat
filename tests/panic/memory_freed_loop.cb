@@ -1,0 +1,5 @@
+// expect-panic: this leads to memory that was freed
+fn main() {
+    let a = alloc(i32, 4);
+    foreach (var x in a) { println("{}", x); free(a); }
+}

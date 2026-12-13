@@ -1,0 +1,3 @@
+// expect-error: `f` is `const`, and `Page.g` isn't, so it may change the object
+class Page { public: const fn f(self) { self.g(); } fn g(self) { } }
+fn main() { }

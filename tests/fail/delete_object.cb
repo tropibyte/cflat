@@ -1,0 +1,3 @@
+// expect-error: C♭ has no `delete`
+class Page { }
+fn main() { let page = new Page{}; delete page; }

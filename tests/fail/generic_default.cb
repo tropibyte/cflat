@@ -1,0 +1,3 @@
+// expect-error: type mismatch for field `x`: expected str, found integer literal
+class A<T> { x: T = 1 }
+fn main() { let a = new A<str>{}; }

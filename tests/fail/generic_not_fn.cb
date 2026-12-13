@@ -1,0 +1,3 @@
+// expect-error: `f` takes no types
+fn f(x: i32) { }
+fn main() { f<i32>(1); }

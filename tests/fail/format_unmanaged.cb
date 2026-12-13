@@ -1,0 +1,3 @@
+// expect-error: an `unmanaged` file can't use `format`
+unmanaged;
+fn main() { let s = format("x"); }

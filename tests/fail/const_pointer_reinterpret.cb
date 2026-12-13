@@ -1,0 +1,3 @@
+// expect-error: can't reinterpret const *i32 as *u8
+fn f(p: const *i32) { let q = reinterpret(*u8, p); }
+fn main() { }

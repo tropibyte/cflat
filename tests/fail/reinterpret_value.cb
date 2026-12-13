@@ -1,0 +1,2 @@
+// expect-error: reinterpret gives a pointer, a `usize` or a `u64`, not a f32
+fn main() { let f = reinterpret(f32, 5); }

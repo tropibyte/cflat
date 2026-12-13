@@ -1,0 +1,4 @@
+// expect-error: this is a `const *Pt`, so nothing can be changed through it
+struct Pt { x: i32 }
+fn f(p: const *Pt) { p.x = 1; }
+fn main() { }

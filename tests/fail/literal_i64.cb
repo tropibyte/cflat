@@ -1,0 +1,2 @@
+// expect-error: i64
+fn main() { let big = 2147483648; let small: i32 = big; println("{}", small); }

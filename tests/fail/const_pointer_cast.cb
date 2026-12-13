@@ -1,0 +1,3 @@
+// expect-error: can't cast const *i32 to *i32
+fn f(p: const *i32) { let q = p as *i32; }
+fn main() { }

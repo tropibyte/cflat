@@ -1,0 +1,3 @@
+// expect-error: `A` has no field `v`
+class A { property w = v; }
+fn main() { }

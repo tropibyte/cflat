@@ -1,0 +1,2 @@
+// expect-error: goes through the elements of something
+fn main() { foreach (var i in 0..3) { println("{}", i); } }

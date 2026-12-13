@@ -1,0 +1,13 @@
+10 numbers, the largest is 10
+[4, 16, 36, 64, 100]
+["<1>", "<2>", "<3>", "<4>", "<5>", "<6>", "<7>", "<8>", "<9>", "<10>"]
+["fig", "pear", "apple", "banana"]
+3 words; a 2, b 3, z 0
+  c: 1
+  a: 2
+  b: 3
+(king is gone)
+1 left, ace
+Pair<i32, str>{first: 1, second: "one"}
+2.5 yes 2
+(ace is gone)

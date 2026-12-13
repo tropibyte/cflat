@@ -1,0 +1,2 @@
+// expect-error: `println` takes no types
+fn main() { println<i32>("x"); }

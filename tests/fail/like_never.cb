@@ -1,0 +1,6 @@
+// expect-error: a P is never a Q
+class P { }
+class Q { }
+class A like P { }
+fn f(p: P) { match p { Q => { } _ => { } } }
+fn main() { }

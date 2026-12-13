@@ -41,7 +41,8 @@ Layouts::L Layouts::of(const Type* t)
     case T::Bool: l = {1, 1}; break;
     case T::F32: l = {4, 4}; break;
     case T::F64: case T::Ptr: case T::Fn: case T::Opt: break;
-    case T::Str: case T::Slice: l = {16, 8}; break;
+    case T::Str: l = {24, 8}; break;
+    case T::Slice: l = {24, 8}; break;                 // a pointer, a length, and the memory from `alloc`, or 0
     case T::Array: {
         L e = of(t->elem);
         if (e.size && t->n > MAX_SIZE / e.size) limited(UINT64_MAX, t);
@@ -173,11 +174,20 @@ struct Gen {
     const Local* self = nullptr;                   // the `self` of the class function being generated
     std::unordered_map<const Expr*, bool> holds_known;
     std::unordered_map<const Decl*, uint32_t> class_index;
-    std::vector<std::pair<uint32_t, const Type*>> to_drop;       // helpers that have a number but no code yet
+    struct ToDrop { uint32_t helper; const Type* ty; bool elements; };
+    std::vector<ToDrop> to_drop;                   // helpers that have a number but no code yet
+    std::unordered_map<const Type*, uint32_t> emptiers;          // by slice type: lets go of what the elements hold
+    std::unordered_map<const Type*, uint32_t> memory_index;      // the class of memory, by the type of its elements
+    const bool counts;                             // does the program have anything that is counted?
     struct LoopCtx { Jumps breaks, continues; size_t defers; };
     std::vector<LoopCtx*> loops;
 
-    Gen(Program& prog, Unit& unit, uint64_t d, uint64_t g, const StackGuard& sg) : p(prog), u(unit), data(d), globals(g), guard(sg) {}
+    Gen(Program& prog, Unit& unit, uint64_t d, uint64_t g, const StackGuard& sg) : p(prog), u(unit), data(d), globals(g), guard(sg), counts(any_class(prog) || prog.types.any_slice()) {}
+    static bool any_class(const Program& prog)
+    {
+        for (auto& m : prog.modules) for (auto& d : m->items) if (d->kind == Decl::Class) return true;
+        return false;
+    }
 
     uint64_t size(const Type* t) { return u.layouts.size(t); }
     static bool scalar(const Type* t) { return Layouts::scalar(t); }
@@ -275,7 +285,8 @@ struct Gen {
         return e->kind == X::LocalRef ? e->local : nullptr;
     }
 
-    Place place(const Expr* e)
+    // now: it is read right away, and nothing else happens before. Then the reading finds out if a slice's memory was freed.
+    Place place(const Expr* e, bool now = false)
     {
         guard.check(e->pos);
         if (e->kind == X::LocalRef) return Place{Place::Frame, vars.at(e->local).off, 0};
@@ -283,7 +294,7 @@ struct Gen {
         if (e->kind == X::Deref) {
             uint32_t r = val(e->a);
             pos = e->pos;
-            if (e->a->kind != X::AddrOf && e->a->kind != X::Known) emit(Op::NULLCHK, r);
+            if (e->a->kind != X::AddrOf && e->a->kind != X::Known && e->a->kind != X::Answer) emit(Op::NULLCHK, r);
             return Place{Place::Ptr, 0, r};
         }
         if (e->kind == X::ObjField) {
@@ -293,7 +304,7 @@ struct Gen {
             return Place{Place::Ptr, uint32_t(u.layouts.field(e->a->ty->decl, e->text)), s};
         }
         if (e->kind == X::Field) {
-            Place q = place(e->a);
+            Place q = place(e->a, now);
             q.off += uint32_t(u.layouts.field(e->a->ty->decl, e->text));
             return q;
         }
@@ -303,10 +314,10 @@ struct Gen {
             if (!ct->is(T::Array)) {
                 uint32_t s = ref(e->a), i = val(e->b), d = alloc(8);
                 pos = e->pos;
-                emit(Op::SLICEIDX, d, s, i, n);
+                emit(ct->is(T::Slice) && !now ? Op::MEMIDX : Op::SLICEIDX, d, s, i, n);
                 return Place{Place::Ptr, 0, d};
             }
-            Place q = place(e->a);
+            Place q = place(e->a, now && e->b->kind == X::IntLit);
             if (e->b->kind == X::IntLit) {
                 q.off += uint32_t(e->b->cst->i.low() * n);
                 return q;
@@ -327,6 +338,7 @@ struct Gen {
     // Where in the frame a struct, slice or the like can be read. Nothing evaluated later can change it.
     uint32_t ref(const Expr* e)
     {
+        while (e->kind == X::Widen) e = e->a;          // a slice that has become `const` is the same slice
         if (is_place(e)) {
             const Local* l = root(e);
             if (l && !shared.count(l)) {
@@ -339,7 +351,13 @@ struct Gen {
         }
         uint32_t t = alloc(size(e->ty));
         agg(e, t);
-        if (e->ty->counted() && makes(e)) held.push_back(Held{e->ty, t});
+        if (e->kind == X::StrLit) return t;            // nobody's memory
+        if (e->ty->counted() && makes(e)) {
+            held.push_back(Held{e->ty, t});
+        } else if (e->ty->is_view() && e->ty->counted() && effects) {   // other code may change what it was read from
+            keep(e->ty, t);
+            held.push_back(Held{e->ty, t});
+        }
         return t;
     }
 
@@ -347,35 +365,38 @@ struct Gen {
     // Does evaluating e make new references, which someone has to let go? A place only shows the ones it holds.
     static bool makes(const Expr* e)
     {
-        while (e->kind == X::Widen || e->kind == X::Cast || e->kind == X::Known) e = e->a;
+        while (e->kind == X::Widen || e->kind == X::Cast || e->kind == X::Known || (e->kind == X::Answer && e->ty->is_ref())) e = e->a;
         return !is_place(e);
     }
     bool is_self(const Expr* e) const
     {
-        while (e->kind == X::Widen) e = e->a;
+        while (e->kind == X::Widen || (e->kind == X::Answer && e->ty->is_ref())) e = e->a;
         return e->kind == X::LocalRef && self && e->local == self;
     }
 
     // Does e, or a part of it, hold references?
     bool holds(const Expr* e)
     {
-        if (!e || classes_none()) return false;
+        if (!e || !counts) return false;
         auto it = holds_known.find(e);
         if (it != holds_known.end()) return it->second;
         guard.check(e->pos);
-        bool yes = e->ty->counted() || holds(e->a) || holds(e->b) || holds(e->c);
+        // looking into a slice that is in a variable of this function takes nothing in hand, see ref()
+        bool look = (e->kind == X::Index || e->kind == X::Len || e->kind == X::SlicePtr) && e->a->kind == X::LocalRef && e->a->ty->is_view()
+            && !shared.count(e->a->local);
+        bool yes = e->ty->counted() || (!look && holds(e->a)) || holds(e->b) || holds(e->c);
         for (auto a : e->args) yes = yes || holds(a);
         for (auto& q : e->parts) yes = yes || holds(q.value);
         return holds_known[e] = yes;
     }
-    bool classes_none() const { return u.classes.empty(); }
 
     // Can running e run other code of the program?
     bool calls(const Expr* e)
     {
         if (!e) return false;
         guard.check(e->pos);
-        if (e->kind == X::Call || e->kind == X::CallVirtual || e->kind == X::CallValue || e->kind == X::End || calls(e->a) || calls(e->b) || calls(e->c)) return true;
+        if (e->kind == X::Call || e->kind == X::CallVirtual || e->kind == X::CallValue || e->kind == X::End || e->kind == X::Free || e->kind == X::Unpin
+            || calls(e->a) || calls(e->b) || calls(e->c)) return true;
         for (auto a : e->args) if (calls(a)) return true;
         for (auto& q : e->parts) if (calls(q.value)) return true;
         return false;
@@ -387,6 +408,8 @@ struct Gen {
         uint64_t mark = top;
         if (t->is_ref()) {
             emit(Op::DROPR, off, alloc(8, 16));
+        } else if (t->is_view()) {
+            emit(Op::DROPR, off + 16, alloc(8, 16));
         } else {
             uint32_t base = alloc(size(t), 16);
             emit(Op::COPYF, base, off, size(t));
@@ -394,12 +417,26 @@ struct Gen {
         }
         top = mark;
     }
-    uint32_t dropper(const Type* t)                    // for a slice, it lets go of what the elements hold
+    uint32_t helper(std::unordered_map<const Type*, uint32_t>& known, const Type* t, bool elements)
     {
-        auto it = u.droppers.emplace(t, uint32_t(u.helpers.size()));
+        auto it = known.emplace(t, uint32_t(u.helpers.size()));
         if (it.second) {
             u.helpers.emplace_back();
-            to_drop.emplace_back(it.first->second, t);
+            to_drop.push_back(ToDrop{it.first->second, t, elements});
+        }
+        return it.first->second;
+    }
+    uint32_t dropper(const Type* t) { return helper(u.droppers, t, false); }
+    uint32_t emptier(const Type* slice) { return helper(emptiers, slice, true); }
+
+    // The class of memory from `alloc` for elements of type t.
+    uint32_t memory_class(const Type* t)
+    {
+        if (!t->counted()) t = nullptr;
+        auto it = memory_index.emplace(t, uint32_t(u.classes.size()));
+        if (it.second) {
+            u.classes.push_back(Unit::Class{nullptr, 0, uint32_t(u.helpers.size()), {}, {}, t});
+            u.helpers.emplace_back();
         }
         return it.first->second;
     }
@@ -413,6 +450,7 @@ struct Gen {
     void keep(const Type* t, uint32_t off)
     {
         if (t->is_ref()) emit(Op::KEEPR, off);
+        else if (t->is_view()) emit(Op::KEEPR, off + 16);
         else emit(Op::KEEP, off, type(t));
     }
     // The same, for a step that has more to evaluate before it takes the value over.
@@ -450,7 +488,7 @@ struct Gen {
     {
         Hold h{std::move(held), effects};
         held.clear();
-        effects = !classes_none() && (calls(a) || calls(b));
+        effects = counts && (calls(a) || calls(b));
         return h;
     }
     void let_go()
@@ -552,11 +590,26 @@ struct Gen {
             if (e->decl->is_const && (e->decl->value->kind == X::IntLit || e->decl->value->kind == X::BoolLit)) return val(e->decl->value, want);
             return load(place(e), e->ty, want);
         case X::Field: case X::ObjField: case X::Deref: case X::Index: {
-            Place q = place(e);
+            Place q = place(e, true);
             pos = e->pos;
             return load(q, e->ty, want);
         }
         case X::AddrOf: return address(place(e->a), want);
+        case X::Answer: {
+            bool test = e->ty->is_ref();               // then the object itself is the value
+            uint32_t o = test ? val(e->a, want) : look(e->a), d = test ? alloc(8) : slot(want);
+            std::vector<uint32_t> t(class_index.size());
+            for (auto& r : e->table) {
+                uint32_t& at = t[class_index.at(r.first)];
+                at = r.second == "-" ? 0 : test ? 1 : uint32_t(u.layouts.field(r.first, r.second)) + 1;
+            }
+            size_t k = size_t(std::find(u.answers.begin(), u.answers.end(), t) - u.answers.begin());
+            if (k == u.answers.size()) u.answers.push_back(t);
+            pos = e->pos;
+            if (!is_self(e->a)) emit(Op::ALIVE, o, text(e->a->ty->decl->name));
+            emit(Op::ANSWER, d, o, k, text(e->text));
+            return test ? o : d;
+        }
         case X::Len: {
             if (e->a->ty->is(T::Array)) {
                 if (is_place(e->a)) place(e->a);
@@ -570,6 +623,26 @@ struct Gen {
             if (!e->ty->is_float()) return val(e->a, want);
             return one(Op::F2D, val(e->a), want);
         case X::Cast: return cast(e, want);
+        case X::Malloc: {
+            uint32_t n = val(e->a), s = alloc(24);
+            pos = e->pos;
+            emit(Op::ALLOC, s, n, 1, 0);               // a slice of bytes, and its pointer
+            return move(s, want);
+        }
+        case X::AsObject: {
+            bool ticket = !e->a->ty->is_ref();
+            uint32_t s = ticket ? val(e->a) : look(e->a), d = slot(want);
+            pos = e->pos;
+            emit(ticket ? Op::REDEEM : Op::ASOBJ, d, s, class_index.at(e->decl), ticket && e->ty->read_only());
+            return d;
+        }
+        case X::Ticket: {
+            uint32_t s = look(e->a), d = slot(want);
+            pos = e->pos;
+            if (e->a->ty->is(T::Opt)) s = one(Op::LIVE, s, -1);          // there, what has ended is nullptr
+            emit(Op::TICKET, d, s, e->a->ty->read_only(), e->flag);
+            return d;
+        }
         case X::Unary: return unary(e, want);
         case X::Binary: return binary(e, want);
         case X::Logic: {
@@ -834,7 +907,8 @@ struct Gen {
         uint32_t base = alloc(std::max(total, size(e->ty)), 16);
         size_t before = held.size();
         for (size_t i = 0; i < params.size(); i++) own_held(e->args[i], base + params[i].off);
-        for (size_t i = 0; i < params.size(); i++) if (e->args[i]->ty->counted()) take(base + params[i].off);      // the callee lets go of them
+        if (value || e->decl->kind == Decl::Fn)        // the callee lets go of them, unless it is the host's
+            for (size_t i = 0; i < params.size(); i++) if (e->args[i]->ty->counted()) take(base + params[i].off);
         if (held.size() != before) {                   // the arguments have left something above them that has to stay
             uint32_t above = alloc(std::max(total, size(e->ty)), 16);
             if (total) emit(Op::COPYF, above, base, total);
@@ -874,11 +948,12 @@ struct Gen {
             if (it == str_ptr.end()) it = str_ptr.emplace(e->text, add_data(e->text, 1)).first;
             number(it->second, to);
             number(e->text.size(), to + 8);
+            number(0, to + 16);
             return;
         }
         case X::Zero: emit(Op::ZEROF, to, size(t)); return;
         case X::LocalRef: case X::GlobalRef: case X::Field: case X::ObjField: case X::Deref: case X::Index: {
-            Place q = place(e);
+            Place q = place(e, true);
             pos = e->pos;
             copy_in(to, q, size(t));
             return;
@@ -907,7 +982,7 @@ struct Gen {
             }
             if (t->counted()) for (size_t i = 0; i < e->args.size(); i++) take(to + uint32_t(i * size(t->elem)));
             return;
-        case X::Cast: agg(e->a, to); return;
+        case X::Cast: case X::Widen: agg(e->a, to); return;             // Widen: a slice that has become `const`
         case X::Try: emit(Op::COPYF, to, try_value(e), size(t)); return;
         case X::Catch: {
             uint32_t r = alloc(size(e->a->ty));
@@ -922,10 +997,11 @@ struct Gen {
         }
         case X::Call: case X::CallVirtual: case X::CallValue: emit(Op::COPYF, to, call(e), size(t)); return;
         case X::SliceOf: slice_of(e, to); return;
+        case X::Format: write(e); emit(Op::PTEXT, to, memory_class(p.types.prim(T::U8))); return;
         case X::Alloc: {
             uint32_t n = val(e->a);
             pos = e->pos;
-            emit(Op::ALLOC, to, n, size(e->of));
+            emit(Op::ALLOC, to, n, size(e->of), e->flag ? 0 : memory_class(e->of) + 1);
             return;
         }
         default: throw CompileError{"internal error: this isn't a value", e->pos, ""};
@@ -934,7 +1010,7 @@ struct Gen {
 
     void slice_of(const Expr* e, uint32_t to)
     {
-        uint32_t ptr, len;
+        uint32_t ptr, len, mem = 0;
         uint64_t n = 1;
         if (e->a->ty->is(T::Array)) {
             n = size(e->a->ty->elem);
@@ -945,6 +1021,7 @@ struct Gen {
             uint32_t s = ref(e->a);
             ptr = s;
             len = s + 8;
+            mem = s + 16;
         }
         uint32_t lo = e->b ? val(e->b) : number(0);
         uint32_t hi = e->c ? val(e->c) : len;
@@ -952,8 +1029,32 @@ struct Gen {
         emit(Op::CHKRANGE, lo, hi, len);
         uint32_t q = alloc(8);                         // `to` may be what is being sliced
         emit(Op::MADD, q, ptr, lo, n);
+        if (e->a->ty->is_view()) {                     // a view of the same memory
+            if (to + 16 != mem) emit(Op::MOV, to + 16, mem);
+            if (e->ty->counted()) keep(e->ty, to);
+        } else if (e->ty->is(T::Slice)) {
+            number(0, to + 16);
+        }
         emit(Op::SUB, to + 8, hi, lo);
         emit(Op::MOV, to, q);
+    }
+
+    void write(const Expr* e)                          // the parts of a print, panic or format
+    {
+        std::vector<uint32_t> at;
+        for (auto& q : e->parts) {                     // every value first, then the printing
+            if (!q.value) continue;
+            uint32_t s = alloc(size(q.value->ty));
+            own_held(q.value, s);
+            at.push_back(s);
+        }
+        pos = e->pos;
+        emit(Op::PBEGIN);
+        size_t k = 0;
+        for (auto& q : e->parts) {
+            if (!q.value) emit(Op::PLIT, text(q.text));
+            else emit(Op::PVAL, at[k++], type(q.value->ty), text(q.spec));
+        }
     }
 
     // ---- expressions that are run for what they do ----
@@ -965,36 +1066,38 @@ struct Gen {
         case X::Call: case X::CallVirtual: case X::CallValue: call(e); return;
         case X::Try: try_value(e); return;
         case X::Print: case X::Panic: {
-            std::vector<uint32_t> at;
-            for (auto& q : e->parts) {                 // every value first, then the printing
-                if (!q.value) continue;
-                uint32_t s = alloc(size(q.value->ty));
-                own_held(q.value, s);
-                at.push_back(s);
-            }
-            pos = e->pos;
-            emit(Op::PBEGIN);
-            size_t k = 0;
-            for (auto& q : e->parts) {
-                if (!q.value) emit(Op::PLIT, text(q.text));
-                else emit(Op::PVAL, at[k++], type(q.value->ty), text(q.spec));
-            }
+            write(e);
             emit(e->kind == X::Print ? Op::PEND : Op::PANICEND);
             return;
         }
         case X::PanicStr: { uint32_t s = ref(e->a); pos = e->pos; emit(Op::PANICSTR, s); return; }
         case X::Assert: { uint32_t s = val(e->a); pos = e->pos; emit(Op::ASSERT, s, text("assertion failed: " + e->text)); return; }
         case X::Free: {
+            if (!e->a->ty->is(T::Slice)) { uint32_t p = val(e->a); pos = e->pos; emit(Op::FREERAW, p, alloc(8, 16)); return; }
             uint32_t s = ref(e->a);
             pos = e->pos;
+            size_t unmanaged = emit(Op::JZ, s + 16);
+            uint64_t mark = top;
+            emit(Op::CHKMEM, s);
+            emit(Op::ENDOBJ, s + 16, alloc(8, 16));
+            top = mark;
+            size_t end = emit(Op::JMP);
+            land({unmanaged});
             if (e->a->ty->elem->counted()) {
-                uint64_t mark = top;
-                uint32_t base = alloc(16, 16);
-                emit(Op::COPYF, base, s, 16);
-                emit(Op::CALLH, dropper(e->a->ty), base);
+                uint32_t base = alloc(24, 16);
+                emit(Op::COPYF, base, s, 24);
+                emit(Op::CALLH, emptier(e->a->ty), base);
                 top = mark;
             }
             emit(Op::FREE, s);
+            land({end});
+            return;
+        }
+        case X::Unpin: {
+            uint32_t s = val(e->a), o = alloc(8);
+            pos = e->pos;
+            emit(Op::UNPIN, o, s);
+            emit(Op::DROPR, o, alloc(8, 16));
             return;
         }
         case X::End: { uint32_t s = look(e->a); pos = e->pos; emit(Op::ENDOBJ, s, alloc(8, 16)); return; }
@@ -1178,17 +1281,20 @@ struct Gen {
     {
         const Type* t = s->a->ty;
         const Type* et = t->is(T::Str) ? p.types.prim(T::U8) : t->elem;
-        uint32_t h = alloc(16), i = alloc(8);          // the slice being walked: a pointer and a length
+        uint32_t h = alloc(24), i = alloc(8);          // the slice being walked, or the pointer and length of something else
+        bool kept = t->is_view() && t->counted() && !(s->a->kind == X::LocalRef && !s->a->local->mut);      // otherwise the local holds its memory
         Hold outer = hold(nullptr);                    // what it is found through stays for the whole loop
         effects = true;
         if (t->is(T::Array)) {
             address(place(s->a), h);
             number(t->n, h + 8);
         } else {
-            agg(s->a, h);
+            if (kept) own(s->a, h);
+            else agg(s->a, h);
         }
         defers.emplace_back();
         for (auto& x : held) drop_later(x.ty, x.off);
+        if (kept) drop_later(t, h);
         held = std::move(outer.held);
         effects = outer.effects;
         number(0, i);
@@ -1477,6 +1583,10 @@ struct Gen {
             top = mark;
         }
         if (any) emit(Op::FFIELDS, 0, 0);
+        finished(o);
+    }
+    void finished(uint32_t o)
+    {
         emit(Op::FEND, o);
         size_t busy = emit(Op::DRAIN), again = fn->code.size();      // a long list ends one by one here, and not by ever deeper calls
         size_t none = emit(Op::NEXTDEAD, o);
@@ -1484,6 +1594,42 @@ struct Gen {
         emit(Op::JMP, 0, 0, again);
         land({busy, none});
         emit(Op::RET);
+    }
+
+    void memory_finisher(const Unit::Class& c, Decl* at)      // the same, for memory from `alloc`
+    {
+        begin(u.helpers[c.finish], at);
+        pos = at->pos;
+        uint32_t o = alloc(8);
+        emit(Op::FBEGIN, o);
+        emit(Op::FUNBUSY, o);
+        if (c.elem) {
+            emit(Op::FFIELDS, 0, 1);
+            uint32_t i = alloc(8), n = alloc(8), v = alloc(size(c.elem));
+            emit(Op::MEMLEN, n, o, size(c.elem));
+            number(0, i);
+            size_t skip = emit(Op::JMP), start = fn->code.size();
+            emit(Op::MEMTAKE, v, o, i, size(c.elem));
+            drop(c.elem, v);
+            emit(Op::ADDI, i, i, 1);
+            land({skip});
+            emit(Op::JLTU, i, n, start);
+            emit(Op::FFIELDS, 0, 0);
+        }
+        finished(o);
+    }
+    template <class F> void each_element(uint32_t h, const Type* t, F f)       // of the pointer and length at h
+    {
+        uint32_t i = alloc(8), q = alloc(8);
+        number(0, i);
+        size_t skip = emit(Op::JMP), start = fn->code.size();
+        emit(Op::SLICEIDX, q, h, i, size(t));
+        uint64_t mark = top;
+        f(Place{Place::Ptr, 0, q});
+        top = mark;
+        emit(Op::ADDI, i, i, 1);
+        land({skip});
+        emit(Op::JLTU, i, h + 8, start);
     }
 
     void drop_at(Place q, const Type* t)               // what is there, in its C layout
@@ -1494,27 +1640,21 @@ struct Gen {
         drop(t, v);
         top = mark;
     }
-    void drop_body(const Type* t, Decl* d)             // lets go of the value at the start of the frame
+    void drop_body(const Type* t, bool elements, Decl* d)      // lets go of the value at the start of the frame, or of a slice's elements
     {
         pos = d->pos;
         uint32_t v = alloc(size(t));
         auto each = [&](const std::vector<TypedField>& fs, auto off) {
             for (auto& f : fs) if (f.ty->counted()) drop_at(Place{Place::Frame, v + uint32_t(off(f.name)), 0}, f.ty);
         };
-        if (t->is(T::Array) || t->is(T::Slice)) {
-            uint32_t h = v, i = alloc(8), q = alloc(8);
+        if (t->is(T::Array) || elements) {
+            uint32_t h = v;
             if (t->is(T::Array)) {
                 h = alloc(16);
                 address(Place{Place::Frame, v, 0}, h);
                 number(t->n, h + 8);
             }
-            number(0, i);
-            size_t skip = emit(Op::JMP), start = fn->code.size();
-            emit(Op::SLICEIDX, q, h, i, size(t->elem));
-            drop_at(Place{Place::Ptr, 0, q}, t->elem);
-            emit(Op::ADDI, i, i, 1);
-            land({skip});
-            emit(Op::JLTU, i, h + 8, start);
+            each_element(h, t->elem, [&](Place q) { drop_at(q, t->elem); });
         } else if (t->is(T::Result)) {
             uint32_t ok = alloc(8);
             emit(Op::LDF_U8, ok, v);
@@ -1547,9 +1687,15 @@ struct Gen {
     void helpers()
     {
         for (auto& f : p.functions) if (f.decl->rret->counted()) dropper(f.decl->rret);
-        for (auto& c : u.classes) finisher(c);
         std::vector<const Decl*> globals_held;
         for (const Decl* d : p.setup) if (d->kind == Decl::Global && !d->is_const && d->rty->counted()) globals_held.push_back(d);
+        // what a stack overflow in one of these is blamed on, if there is nothing better
+        Decl* at = !p.functions.empty() ? p.functions[0].decl : !globals_held.empty() ? const_cast<Decl*>(globals_held[0]) : nullptr;
+        for (auto& c : u.classes) if (c.decl) at = const_cast<Decl*>(c.decl);
+        for (auto& c : u.classes) {
+            if (c.decl) finisher(c);
+            else memory_finisher(c, at);
+        }
         if (!globals_held.empty()) {
             u.teardown = int64_t(u.helpers.size());
             u.helpers.emplace_back();
@@ -1568,11 +1714,10 @@ struct Gen {
             }
             emit(Op::RET);
         }
-        Decl* at = u.classes.empty() ? nullptr : const_cast<Decl*>(u.classes[0].decl);
         for (size_t i = 0; i < to_drop.size(); i++) {  // writing one can ask for others
             auto x = to_drop[i];
-            begin(u.helpers[x.first], at);
-            drop_body(x.second, at);
+            begin(u.helpers[x.helper], at);
+            drop_body(x.ty, x.elements, at);
         }
     }
 
@@ -1582,7 +1727,7 @@ struct Gen {
             for (auto& d : m->items)
                 if (d->kind == Decl::Class) {
                     class_index[d.get()] = uint32_t(u.classes.size());
-                    u.classes.push_back(Unit::Class{d.get(), u.layouts.object(d.get()), uint32_t(u.helpers.size()), -1, {}});
+                    u.classes.push_back(Unit::Class{d.get(), u.layouts.object(d.get()), uint32_t(u.helpers.size()), {}, {}});
                     u.helpers.emplace_back();
                 }
         for (auto& f : p.functions) {
@@ -1590,9 +1735,11 @@ struct Gen {
             u.fn_index[f.decl] = i;
         }
         for (auto& c : u.classes) {
-            if (c.decl->parent) c.parent = class_index.at(c.decl->parent);
-            for (auto f : c.decl->slots)
-                c.slots.push_back({class_index.at(f->root->rfields[0].ty->decl), f->body ? u.fn_index.at(f) + 1 : 0});
+            for (auto k : c.decl->kinds) c.kinds.push_back(class_index.at(k));
+            for (auto& s : c.decl->slots) {
+                if (c.slots.size() <= s.first) c.slots.resize(s.first + 1);
+                c.slots[s.first] = {class_index.at(p.roots[s.first]->rfields[0].ty->decl), s.second && s.second->body ? u.fn_index.at(s.second) + 1 : 0};
+            }
         }
         u.setup = uint32_t(p.functions.size());
         u.fns.resize(u.setup + 1);
@@ -1627,10 +1774,16 @@ struct Gen {
             fn->type = p.types.fn(d);
             pos = d->pos;
             uint64_t total;
-            param_layout(d, u.layouts, total);
-            alloc(std::max(total, size(d->rret)));
-            emit(Op::HOST, u.extern_index.at(d), 0);
-            emit(Op::RETN, 0, scalar(d->rret) ? 8 : size(d->rret));
+            auto params = param_layout(d, u.layouts, total);
+            uint32_t at = alloc(std::max(total, size(d->rret)));
+            bool any = std::any_of(params.begin(), params.end(), [](const Param8& q) { return q.ty->counted(); });
+            if (any) {                                 // they are let go here, so the result has to go somewhere else
+                at = alloc(std::max(total, size(d->rret)), 16);
+                emit(Op::COPYF, at, 0, total);
+            }
+            emit(Op::HOST, u.extern_index.at(d), at);
+            for (auto& q : params) if (q.ty->counted()) drop(q.ty, q.off);
+            emit(Op::RETN, at, scalar(d->rret) ? 8 : size(d->rret));
         }
     }
 };

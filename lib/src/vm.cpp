@@ -64,12 +64,13 @@ void Memory::drop(uint64_t ptr)
     free_.push_back(i);
 }
 
-void Memory::release(uint64_t ptr, Pos pos)
+void Memory::release(uint64_t ptr, Pos pos, bool raw)
 {
     if (ptr == 0) return;                                                 // an empty slice from `zero`
     const Block& b = block(ptr);
     if (b.tag != ptr >> 56 && ptr >> 63) throw Trap{"free: this memory was already freed", pos};
-    if (b.tag != ptr >> 56 || b.kind != Owned || uint32_t(ptr) != 0) throw Trap{"free: this slice is not one that alloc returned", pos};
+    if (b.tag != ptr >> 56 || b.kind != Owned || uint32_t(ptr) != 0)
+        throw Trap{raw ? "free: this isn't memory from malloc" : "free: this slice is not one that alloc returned", pos};
     drop(ptr);
 }
 
@@ -100,8 +101,64 @@ void Memory::bad(uint64_t ptr, Pos pos) const
     if (uint32_t(ptr) == ptr && ptr < 4096) throw Trap{"null pointer", pos};
     if (!(ptr >> 63)) throw Trap{"this pointer does not belong to the program", pos};
     const Block& b = block(ptr);
-    if (b.tag != ptr >> 56) throw Trap{"this pointer leads to memory that is gone (freed, or a variable of a function that ended)", pos};
+    if (b.tag == ptr >> 56 && b.kind == Obj && b.size == 0 && reinterpret_cast<const Object*>(b.base - sizeof(Object))->ended)
+        throw Trap{"this leads to memory that was freed", pos};
+    if (b.tag != ptr >> 56)
+        throw Trap{"this pointer leads to memory that is gone (freed, or a variable of a function that ended)", pos};
     throw Trap{"this pointer leads past the end of what it points into", pos};
+}
+
+// ============================================================================
+// Tickets
+// ============================================================================
+
+// Each ticket is the address of a byte that nothing else uses, and is never used again. So it fits wherever a pointer does, also where
+// those have 32 bits, it can't be mistaken for an address of the host's, and an old one stands for nothing.
+static const size_t CHUNK = 4096;
+static std::atomic_flag ticket_lock = ATOMIC_FLAG_INIT;      // several programs can run at once, each on its thread. A web page has no std::mutex
+static std::vector<const char*>& chunks()             // of such bytes. They stay until the very end
+{
+    static auto* v = new std::vector<const char*>;
+    return *v;
+}
+static uint64_t ticket_number()
+{
+    static char *next = nullptr, *end = nullptr;
+    while (ticket_lock.test_and_set(std::memory_order_acquire)) { }
+    if (next == end) {
+        next = static_cast<char*>(std::malloc(CHUNK));
+        end = next ? next + CHUNK : nullptr;
+        if (next) chunks().push_back(next);
+    }
+    uint64_t t = next ? uint64_t(reinterpret_cast<uintptr_t>(next++)) : 0;
+    ticket_lock.clear(std::memory_order_release);
+    return t;
+}
+static uint64_t no_ticket()                           // for an object that had ended already
+{
+    static const char nothing = 0;
+    return uint64_t(reinterpret_cast<uintptr_t>(&nothing));
+}
+static bool is_ticket(uint64_t t)                     // is it one, or was it?
+{
+    if (t == no_ticket()) return true;
+    while (ticket_lock.test_and_set(std::memory_order_acquire)) { }
+    bool yes = false;
+    for (const char* c : chunks()) yes = yes || t - uint64_t(reinterpret_cast<uintptr_t>(c)) < CHUNK;
+    ticket_lock.clear(std::memory_order_release);
+    return yes;
+}
+
+bool Machine::is_kind(const Object* o, uint32_t cls) const
+{
+    const auto& kinds = u_.classes[o->cls].kinds;
+    return std::find(kinds.begin(), kinds.end(), cls) != kinds.end();
+}
+
+void Machine::gone(uint64_t ref, Pos pos)
+{
+    for (uint64_t t : mem.object(ref, pos)->ticket) if (t) tickets_.erase(t);
+    mem.drop(ref);
 }
 
 // ============================================================================
@@ -161,6 +218,12 @@ void Machine::show(std::string& out, const Type* t, const uint8_t* v, const std:
         put_utf8(out, c > 0x10FFFF || (c >= 0xD800 && c <= 0xDFFF) ? 0xFFFD : c);
         return;
     }
+    if (spec == "s") {
+        bool slice = t->is(T::Slice);
+        uint64_t n = slice ? get<uint64_t>(v + 8) : t->n;
+        if (n) out.append(reinterpret_cast<const char*>(slice ? mem.at(get<uint64_t>(v), n) : v), size_t(n));
+        return;
+    }
     if (!spec.empty()) {
         out += format_double("%.*f", std::atoi(spec.c_str() + 1), t->is(T::F32) ? double(get<float>(v)) : get<double>(v));
         return;
@@ -191,6 +254,10 @@ void Machine::show(std::string& out, const Type* t, const uint8_t* v, const std:
     case T::Slice: case T::Array: {
         bool slice = t->is(T::Slice);
         uint64_t n = slice ? get<uint64_t>(v + 8) : t->n, size = u_.layouts.size(t->elem);
+        if (slice) {
+            const Object* o = mem.object(get<uint64_t>(v + 16), Pos());
+            if (o && o->ended) { out += "nullptr"; return; }
+        }
         if (slice && n > UINT32_MAX) throw Trap{"this slice has an impossible length", Pos()};
         const uint8_t* e = slice ? n ? mem.at(get<uint64_t>(v), n * size) : nullptr : v;
         out += '[';
@@ -216,6 +283,7 @@ void Machine::show(std::string& out, const Type* t, const uint8_t* v, const std:
             const Object* o = mem.object(ref, Pos());
             if (!o || o->ended) { out += "nullptr"; return; }
             d = u_.classes[o->cls].decl;               // as what it really is
+            if (!d) throw Trap{"this is not an object", Pos()};
             out += d->name;
             if (nested) return;
             out += "{";
@@ -292,7 +360,7 @@ void Machine::call(uint32_t f)
     run(&u_.fns[f], top_);
 }
 
-void Machine::let_go(const Type* t, const uint8_t* v)
+void Machine::let_go(const Type* t, const uint8_t* v)            // by a copy on the machine's stack
 {
     const FnCode& f = u_.helpers[u_.droppers.at(t)];
     if (f.frame > size_t(end_ - top_)) throw Trap{"stack overflow", f.decl->pos};
@@ -315,6 +383,8 @@ void Machine::keep(const Type* t, const uint8_t* v, Pos pos)
     Layouts& lay = u_.layouts;
     if (t->is_ref()) {
         if (Object* o = mem.object(get<uint64_t>(v), pos)) o->count++;
+    } else if (t->is_view()) {
+        if (Object* o = mem.object(get<uint64_t>(v + 16), pos)) o->count++;
     } else if (t->is(T::Array)) {
         for (uint64_t i = 0, n = lay.size(t->elem); i < t->n; i++) keep(t->elem, v + i * n, pos);
     } else if (t->is(T::Result)) {
@@ -510,6 +580,13 @@ again:
         R64(pc->a) = R64(pc->b) + i * pc->d;
         NEXT;
     }
+    CASE(MEMIDX) {
+        uint64_t i = R64(pc->c), len = R64(pc->b + 8);
+        if (i >= len) BAD_INDEX(i, len);
+        if (uint64_t own = R64(pc->b + 16)) if (mem.object(own, POS)->ended) throw Trap{"this leads to memory that was freed", POS};
+        R64(pc->a) = R64(pc->b) + i * pc->d;
+        NEXT;
+    }
     CASE(CHKRANGE)
         if (R64(pc->a) > R64(pc->b) || R64(pc->b) > R64(pc->c))
             throw Trap{cat("slice [", std::to_string(R64(pc->a)), "..", std::to_string(R64(pc->b)), "] is out of bounds for length ",
@@ -606,7 +683,7 @@ again:
             n = R64(pc->a);
             if (n == 0) throw Trap{"null function", POS};
             // Only a pointer trick can make such a value. It still has to be harmless.
-            if (n > u_.fns.size() || u_.fns[size_t(n) - 1].type != u_.types[pc->c]) throw Trap{"this is not a function of the right type", POS};
+            if (n > u_.fns.size() || !u_.fns[size_t(n) - 1].type || u_.fns[size_t(n) - 1].type->bare != u_.types[pc->c]->bare) throw Trap{"this is not a function of the right type", POS};
             n--;
         }
         const FnCode* f = &u_.fns[size_t(n)];
@@ -644,17 +721,53 @@ again:
     CASE(ALLOC) {
         uint64_t n = R64(pc->b), size = pc->c;
         if (size && n > UINT64_MAX / size) throw Trap{cat("allocating ", std::to_string(n), " x ", std::to_string(size), " bytes overflows"), POS};
-        uint8_t* q = n * size <= 0xFFFFFFF0u ? static_cast<uint8_t*>(std::calloc(size_t(n ? n : 1), size_t(size ? size : 1))) : nullptr;
-        uint64_t block = q ? mem.add(q, n * size, Memory::Owned) : 0;
+        size_t head = pc->d ? sizeof(Object) : 0;
+        uint8_t* q = n * size <= 0xFFFFFF00u ? static_cast<uint8_t*>(std::calloc(1, head + std::max<size_t>(size_t(n * size), 1))) : nullptr;
+        uint64_t block = q ? mem.add(q + head, n * size, head ? Memory::Obj : Memory::Owned) : 0;
         if (!block) {
             std::free(q);
             throw Trap{cat("out of memory (", std::to_string(n), " x ", std::to_string(size), " bytes)"), POS};
         }
+        if (head) {
+            reinterpret_cast<Object*>(q)->count = 1;
+            reinterpret_cast<Object*>(q)->cls = pc->d - 1;
+            reinterpret_cast<Object*>(q)->bytes = uint32_t(n * size);
+        }
         R64(pc->a) = block;
         R64(pc->a + 8) = n;
+        R64(pc->a + 16) = head ? block : 0;
         NEXT;
     }
     CASE(FREE) mem.release(R64(pc->a), POS); NEXT;
+    CASE(FREERAW) {
+        uint64_t p = R64(pc->a), ref = 0;
+        auto it = tickets_.find(p);
+        if (it != tickets_.end()) {
+            if (it->second.ro) throw Trap{"free: this ticket was made from a `const` reference, so the object can only be read", POS};
+            ref = it->second.ref;
+        } else if (is_ticket(p)) {
+            NEXT;                                      // of an object that is gone
+        } else if (const Object* o = mem.find_object(p)) {
+            if (!u_.classes[o->cls].decl) ref = p;
+        }
+        if (!ref) { mem.release(p, POS, true); NEXT; }
+        Object* o = mem.object(ref, POS);
+        if (o->ended) NEXT;
+        o->ended = true;
+        if (!u_.classes[o->cls].decl) mem.set(ref, reinterpret_cast<uint8_t*>(o) + sizeof(Object), 0);
+        if (o->busy) NEXT;
+        dead = ref;
+        dead_frame = pc->b;
+        goto finish;
+    }
+    CASE(CHKMEM) if (R64(pc->a) != R64(pc->a + 16)) throw Trap{"free: this slice is not one that alloc returned", POS}; NEXT;
+    CASE(MEMLEN) R64(pc->a) = mem.object(R64(pc->b), POS)->bytes / pc->c; NEXT;
+    CASE(MEMTAKE) {
+        uint8_t* from = reinterpret_cast<uint8_t*>(mem.object(R64(pc->b), POS)) + sizeof(Object) + R64(pc->c) * pc->d;
+        std::memcpy(fp + pc->a, from, pc->d);
+        std::memset(from, 0, pc->d);
+        NEXT;
+    }
 
     CASE(PBEGIN) out_.clear(); NEXT;
     CASE(PLIT) out_ += u_.texts[pc->a]; NEXT;
@@ -667,6 +780,24 @@ again:
         }
         NEXT;
     CASE(PEND) host_.write(out_); NEXT;
+    CASE(PTEXT) {
+        size_t n = out_.size();
+        uint8_t* q = n < 0xFFFFFF00u ? static_cast<uint8_t*>(std::calloc(1, sizeof(Object) + n + 1)) : nullptr;
+        uint64_t block = q ? mem.add(q + sizeof(Object), n + 1, Memory::Obj) : 0;
+        if (!block) {
+            std::free(q);
+            throw Trap{cat("out of memory (a text of ", std::to_string(n), " bytes)"), POS};
+        }
+        Object* o = reinterpret_cast<Object*>(q);
+        o->count = 1;
+        o->cls = pc->b;
+        o->bytes = uint32_t(n + 1);
+        std::memcpy(q + sizeof(Object), out_.data(), n);
+        R64(pc->a) = block;
+        R64(pc->a + 8) = n;
+        R64(pc->a + 16) = block;
+        NEXT;
+    }
     CASE(PANICEND) throw Trap{out_, POS};
     CASE(PANICSTR) {
         uint64_t n = R64(pc->a + 8);
@@ -695,7 +826,7 @@ again:
         uint64_t ref = R64(pc->a);
         Object* o = mem.object(ref, POS);
         if (!o || --o->count != 0) NEXT;
-        if (o->ended) { if (o->done) mem.drop(ref); NEXT; }
+        if (o->ended) { if (o->done) gone(ref, POS); NEXT; }
         o->ended = true;
         if (!in_fields_) { dead = ref; dead_frame = pc->b; goto finish; }
         if (waiting_) mem.object(last_waiting_, POS)->next = ref;
@@ -707,6 +838,7 @@ again:
         Object* o = mem.object(R64(pc->a), POS);
         if (!o || o->ended) NEXT;
         o->ended = true;
+        if (!u_.classes[o->cls].decl) mem.set(R64(pc->a), reinterpret_cast<uint8_t*>(o) + sizeof(Object), 0);      // memory: nothing can be read there now
         if (o->busy) NEXT;
         dead = R64(pc->a);
         dead_frame = pc->b;
@@ -721,8 +853,58 @@ again:
     CASE(IS) {
         const Object* o = mem.object(R64(pc->b), POS);
         bool yes = false;
-        for (int64_t c = o ? int64_t(o->cls) : -1; c >= 0 && !yes; c = u_.classes[size_t(c)].parent) yes = c == int64_t(pc->c);
+        if (o) for (uint32_t k : u_.classes[o->cls].kinds) yes = yes || k == pc->c;
         R64(pc->a) = yes;
+        NEXT;
+    }
+    CASE(ASOBJ) {
+        Object* o = mem.object(R64(pc->b), POS);
+        bool yes = o && !o->ended && is_kind(o, pc->c);
+        if (yes) o->count++;
+        R64(pc->a) = yes ? R64(pc->b) : 0;
+        NEXT;
+    }
+    CASE(TICKET) {
+        uint64_t ref = R64(pc->b);
+        Object* o = mem.object(ref, POS);
+        uint64_t t = !o ? 0 : o->ended ? no_ticket() : o->ticket[pc->c];
+        if (o && !t) {
+            if (!(t = o->ticket[pc->c] = ticket_number())) throw Trap{"out of memory", POS};
+            tickets_[t] = Entry{ref, 0, pc->c != 0};
+        }
+        if (pc->d && o && !o->ended) { o->count++; tickets_[t].pins++; }
+        R64(pc->a) = t;
+        NEXT;
+    }
+    CASE(REDEEM) {
+        auto it = tickets_.find(R64(pc->b));
+        Object* o = it == tickets_.end() || (it->second.ro && !pc->d) ? nullptr : mem.object(it->second.ref, POS);
+        bool yes = o && !o->ended && is_kind(o, pc->c);
+        if (yes) o->count++;
+        R64(pc->a) = yes ? it->second.ref : 0;
+        NEXT;
+    }
+    CASE(UNPIN) {
+        auto it = tickets_.find(R64(pc->b));
+        if (it != tickets_.end() && it->second.pins) {
+            it->second.pins--;
+            R64(pc->a) = it->second.ref;
+        } else if (R64(pc->b) && R64(pc->b) != no_ticket()) {
+            throw Trap{"unpin: this isn't pinned", POS};
+        } else {
+            R64(pc->a) = 0;
+        }
+        NEXT;
+    }
+    CASE(ANSWER) {
+        const Object* o = mem.object(R64(pc->b), POS);
+        const auto& t = u_.answers[pc->c];
+        uint32_t at = o && o->cls < t.size() ? t[o->cls] : 0;
+        if (!at) {
+            const Decl* d = o ? u_.classes[o->cls].decl : nullptr;
+            throw Trap{cat("access denied: `", u_.texts[pc->d], "` of a `", d ? d->name : "?", "` can't be changed"), POS};
+        }
+        R64(pc->a) = R64(pc->b) + at - 1;
         NEXT;
     }
     CASE(LIVE) {
@@ -768,7 +950,11 @@ again:
     }
     CASE(FUNBUSY) mem.object(R64(pc->a), POS)->busy--; calls_.back().busy = 0; NEXT;
     CASE(FFIELDS) in_fields_ = pc->b != 0; NEXT;
-    CASE(FEND) if (--mem.object(R64(pc->a), POS)->count == 0) mem.drop(R64(pc->a)); NEXT;
+    CASE(FEND) {
+        Object* o = mem.object(R64(pc->a), POS);
+        if (--o->count == 0) gone(R64(pc->a), POS);
+        NEXT;
+    }
     CASE(DRAIN)
         if (draining_) { pc = fn->code.data() + pc->c; GO; }
         draining_ = true;

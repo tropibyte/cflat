@@ -1,0 +1,34 @@
+// SPEC S-13: foreach, as in C#.
+class Card { public: name: str, ~Card() { println("({} is gone)", self.name); } }
+struct Item { name: str, n: u8 }
+
+fn first_even(xs: const []i32) -> i32 {
+    foreach (var x in xs) {
+        if x % 2 != 0 { continue; }
+        return x;
+    }
+    return -1;
+}
+
+fn main() {
+    let xs = [3, 5, 8, 9];
+    foreach (var x in xs) { print("{} ", x); }
+    println("");
+    foreach (i32 x in xs[1..]) { print("{} ", x); }
+    println("");
+    foreach (long x in xs) { print("{} ", x * 3_000_000_000); }      // each element becomes a long first
+    println("");
+    foreach (f64 x in [1.5, 2.5]) { print("{} ", x); }
+    foreach (var c in "C!") { print("{c} ", c); }
+    foreach (u32 c in "AB") { print("{} ", c + 100_000); }
+    println("");
+    println("{} {}", first_even(xs[..]), first_even(xs[..2]));
+    foreach (var item in [Item{name: "x", n: 1}, Item{name: "y", n: 2}]) { println("{} {}", item.name, item.n); }
+    foreach (var row in [[1, 2], [3, 4]]) { foreach (var _ in row) { print("."); } break; }
+    println("");
+
+    let cards = [new Card{name: "red"}, new Card{name: "blue"}];
+    foreach (?Card c in cards) { if c != nullptr { println("{}", c.name); } }
+    foreach (var _ in cards) { print("card "); }
+    println("");
+}

@@ -1,0 +1,4 @@
+// expect-error: this is a `const Page`, and `Page.g` isn't a `const fn`, so it may change the object
+class Page { public fn g(self) { } }
+fn f(p: const Page) { p.g(); }
+fn main() { }

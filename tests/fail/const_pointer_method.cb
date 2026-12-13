@@ -1,0 +1,5 @@
+// expect-error: `move` takes `self: *Pt` and may change it, but this is a `const *Pt`
+struct Pt { x: i32 }
+fn Pt.move(self: *Pt) { self.x += 1; }
+fn f(p: const *Pt) { p.move(); }
+fn main() { }

@@ -1,0 +1,2 @@
+// expect-error: expected `>`, found `=`
+fn main() { let x: List<i32 = 1; }

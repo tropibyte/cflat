@@ -1,0 +1,4 @@
+// expect-error: `<` doesn't apply to str
+fn less<T>(a: T, b: T) -> bool { return a < b; }
+fn low<T>(a: T, b: T) -> bool { return less(a, b); }
+fn main() { low("a", "b"); }

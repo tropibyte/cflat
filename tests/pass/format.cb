@@ -1,0 +1,65 @@
+// SPEC B-8: format, and texts that are counted.
+// expect-exit: 101
+// expect-stderr: done: 1
+extern "string.h" fn strlen(s: const *u8) -> usize;
+struct Pt { x: i32, name: str }
+enum E { Bad(why: str, n: i32), Fine }
+class Card { public: title: str = "none", lines: []str = zero, ~Card() { println("({} is gone)", self.title); } }
+var kept: str = "start";
+fn greet(name: str) -> str { return format("hello, {}!", name); }
+fn twice(s: str) -> str { let t = format("{}{}", s, s); return t[..]; }
+fn pick(n: i32) -> str { if n == 0 { return "literal"; } return format("made {}", n); }
+fn risky(n: i32) -> str ! E { if n > 2 { return err E.Bad(format("{} is too big", n), n); } return format("ok {}", n); }
+fn use_try(n: i32) -> str ! E { let s = try risky(n); return format("[{}]", s); }
+fn join(parts: const []str, sep: str) -> str {
+    var out = "";
+    for i, p in parts { if i > 0 { out = format("{}{}", out, sep); } out = format("{}{}", out, p); }
+    return out;
+}
+fn main() {
+    let a = greet("Ann");
+    println("{} {}", a, a.len);
+    println("{}", greet("Bob")[7..]);                              // a part of a text that nothing else holds
+    println("{} {}", twice("ab"), twice(twice("x")));
+    println("{} {}", pick(0), pick(7));
+    println("{}", format("{} {x} {c} {.3} {} {} {{}}", 12, 255, 'A', 1.5, true, [1, 2]));
+    println("{}", format("{} {}", Pt{x: 1, name: format("p{}", 1)}, E.Bad("q", 2)));
+    println("{}", format("") == "");
+    println("{} {}", a == "hello, Ann!", greet("Ann") == a);
+
+    kept = format("{}-{}", kept, 1);
+    kept = format("{}-{}", kept, 2);
+    println("{}", kept);
+    var pt = Pt{x: 1, name: format("n{}", 1)};
+    let old = pt;
+    pt.name = format("{}{}", pt.name, "!");
+    println("{} {}", old, pt);
+    var list: [3]str = ["a", format("b{}", 1), "c"];
+    list[2] = list[1];
+    println("{} {}", list, join(list[..], ", "));
+    let c = new Card{title: format("card {}", 5), lines: alloc(str, 2)};
+    c.lines[1] = format("line {}", 1);
+    let line = c.lines[1];
+    free(c.lines);
+    println("{}", line);                                           // the text is its own memory
+
+    match risky(1) { ok(s) => println("{}", s); err(e) => println("{}", e); }
+    match risky(3) { ok(s) => println("{}", s); err(Bad) => println("{}", Bad); }
+    println("{} {}", use_try(2) catch "none", use_try(9) catch format("fallback {}", 1));
+    for b in format("xyz") { print("{c}.", b); }
+    println("");
+    let bytes = alloc(u8, 3);
+    bytes[0] = 'o'; bytes[1] = 'k'; bytes[2] = '!';
+    let text = format("{s}|{s}|{s}", bytes, bytes[..2], [104 as u8, 105]);
+    bytes[0] = 'X';
+    println("{}", text);
+    let z = format("for C {}", 1);
+    println("{} {}", strlen(&z[0]), z.len);                        // there is a zero byte after it
+    var n = 0;
+    for i in 0..20000 { let s = format("number {} of {}", i, "many"); n += s.len as i32; kept = s; }
+    println("{} {}", n, kept);
+    var long = "";
+    for i in 0..300 { long = format("{}{}", long, i % 10); }
+    println("{} {}", long.len, long[290..]);
+    panic("{}", format("done: {}", 1));
+}

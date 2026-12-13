@@ -1,0 +1,3 @@
+// expect-error: unpin takes the rawptr that pin gave, found Page
+class Page { public n: i32 = 0 }
+fn main() { let p = new Page{}; unpin(p); }

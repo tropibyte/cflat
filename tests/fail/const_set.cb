@@ -1,0 +1,3 @@
+// expect-error: a `set` is there to change something, so it can't be `const`
+class Page { n: i32 = 0, public: property size: i32 { get { return self.n; } const set(s) { self.n = s; } } }
+fn main() { }

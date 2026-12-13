@@ -31,7 +31,8 @@ namespace cb {
     _(COPYFG) _(COPYGF) _(COPYFP) _(COPYPF) \
     _(ADDRF) /* a = a pointer to the frame at b */ _(NULLCHK) /* trap if a is null; b: it is a function */ _(ADDI) /* a = b + the number c */ \
     _(CHKIDX) /* is a below the number b? */ _(MADD) /* a = b + c * the number d */ \
-    _(SLICEIDX) /* a = a pointer to element c of the slice at b, d bytes each */ _(CHKRANGE) /* a <= b <= c? */ _(SUB) \
+    _(SLICEIDX) /* a = a pointer to element c of the pointer and length at b, d bytes each */ \
+    _(MEMIDX) /* the same, for a slice, if it isn't read at once: its memory must not have been freed */ _(CHKRANGE) /* a <= b <= c? */ _(SUB) \
     CFLAT_INT_OPS(_, I8) CFLAT_INT_OPS(_, I16) CFLAT_INT_OPS(_, I32) CFLAT_INT_OPS(_, I64) \
     CFLAT_INT_OPS(_, U8) CFLAT_INT_OPS(_, U16) CFLAT_INT_OPS(_, U32) CFLAT_INT_OPS(_, U64) \
     _(WADD) _(WSUB) _(WMUL) _(AND) _(OR) _(XOR) _(NOT) _(BNOT) \
@@ -44,14 +45,22 @@ namespace cb {
     _(TICK) /* once per pass of a loop: may the program go on? */ \
     _(CALL) /* function a, whose frame starts at b */ _(VCALL) /* number a of the virtual functions that begin in class c, of the object at b, whose frame starts there */ _(CALLV) /* the function in a, which has to have type c */ _(HOST) /* extern function a, with its arguments at b */ \
     _(RET) _(RET8) /* the slot a */ _(RETN) /* b bytes at a */ \
-    _(ALLOC) /* a = a slice of b elements, c bytes each */ _(FREE) \
+    _(FREERAW) /* free what the rawptr a stands for: a ticket or counted memory, as ENDOBJ, or else memory from malloc */ _(ALLOC) /* a = a slice of b elements, c bytes each; d: the class of that memory plus one, or 0 if nobody counts it */ _(FREE) \
+    _(CHKMEM) /* trap unless the slice at a begins where its memory does */ _(MEMLEN) /* a = how many elements of c bytes the memory b has */ \
+    _(MEMTAKE) /* move element c of the memory b, of d bytes, to the frame at a, and leave zeros */ \
     _(PBEGIN) _(PLIT) /* text a */ _(PVAL) /* the value at a, of type b, as spec c says */ _(PEND) _(PANICEND) \
+    _(PTEXT) /* a = the text that was written, as a str, in counted memory of class b */ \
     _(PANICSTR) _(ASSERT) /* a, or panic with text b */ _(UNREACHABLE) \
     /* Objects. A slot that refers to one holds its block, and the object's own header counts (see Object in vm.hpp). */ \
     _(NEWOBJ) /* a = a new object of class b */ _(KEEPR) /* count the reference a */ _(KEEP) /* those in the value at a, of type b */ \
     _(DROPR) /* let go of a; if that ends the object, call what finishes it, with a frame at b */ \
     _(ENDOBJ) /* free(a), the same way */ _(FINISH) /* finish a, the same way */ \
     _(IS) /* a = is b an object of class c, or one that comes from it? */ \
+    _(ASOBJ) /* a = the object b, counted, if it is one of class c, or else 0 */ \
+    _(TICKET) /* a = a ticket for the object b, made from a `const` reference if c is 1; d: pinned */ \
+    _(REDEEM) /* a = the object that the ticket b stands for, counted, if it is one of class c, or else 0; d: a `const` one will do */ \
+    _(UNPIN) /* a = the object of the ticket b, whose pin is gone, but not yet its reference */ \
+    _(ANSWER) /* a = a pointer to the field that answers in the object b, by table c; trap if it has none: text d can't be changed */ \
     _(ALIVE) /* trap if a has ended; b: the text that names its class */ _(LIVE) /* a = b, or 0 if that has ended */ \
     _(BUSY) /* one more function of a is running; b: as for ALIVE */ _(IDLE) /* one less, and then as DROPR */ \
     _(CALLH) /* helper a, with a frame at b */ \
@@ -115,9 +124,11 @@ struct Unit {                      // a program, ready to run
         const Decl* decl;
         uint64_t size;
         uint32_t finish;
-        int64_t parent = -1;       // an index in `classes`
+        std::vector<uint32_t> kinds;                       // what it answers as: indexes in `classes`
         struct Slot { uint32_t root, fn; };                // the class that the virtual function begins in, and the version to call plus one
         std::vector<Slot> slots;
+        const Type* elem = nullptr;                        // when decl is null, this is memory from `alloc`, and these are its
+                                                           // elements; null if they hold nothing that is counted
     };
     std::vector<Class> classes;
     std::unordered_map<const Type*, uint32_t> droppers;
@@ -128,6 +139,7 @@ struct Unit {                      // a program, ready to run
     std::unordered_map<const Decl*, uint32_t> extern_index;
     std::vector<std::string> texts;
     std::vector<const Type*> types;
+    std::vector<std::vector<uint32_t>> answers;            // tables by class: where the field is, plus one, or 0
     std::string data;              // the bytes of string literals
     uint64_t globals = 0;          // bytes
     Layouts layouts;

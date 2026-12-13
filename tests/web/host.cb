@@ -1,0 +1,6 @@
+// What compiled.html offers to C♭, with cflat.provide('host', ...)
+pub extern fn add(a: i32, b: f64) -> f64;
+pub extern fn fail();
+pub extern fn missing();
+pub extern fn store(p: rawptr);
+pub extern fn fetch() -> ?rawptr;

@@ -1,0 +1,3 @@
+// expect-error: `const` goes before the whole type
+fn f(xs: []const i32) { }
+fn main() { }

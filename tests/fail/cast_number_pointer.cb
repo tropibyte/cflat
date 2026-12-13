@@ -1,0 +1,2 @@
+// expect-error: can't cast i32 to *u32
+fn main() { let p = 5 as *u32; }

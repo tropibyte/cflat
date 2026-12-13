@@ -1,0 +1,3 @@
+// expect-error: `T` is there twice
+struct A<T, T> { }
+fn main() { }

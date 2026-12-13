@@ -1,0 +1,2 @@
+// expect-error: can't reinterpret **[]i32 as *u64
+fn main() { var s: []i32 = zero; var p = &s; let q = reinterpret(*u64, &p); }

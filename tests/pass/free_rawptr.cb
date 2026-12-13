@@ -1,0 +1,37 @@
+// SPEC K-49: free of a rawptr ends what is managed in the managed way.
+class Page { public: n: i32 = 0, ~Page() { println("(page {} is gone)", self.n); } fn end(self) { free(self as rawptr); println("still in {}", self.n); } }
+fn drop(p: ?rawptr) { free(p); }
+fn main() {
+    let p = new Page{n: 1};
+    let same = p;
+    let t = p as rawptr;
+    drop(t);
+    println("{} {}", p == nullptr, same == nullptr);
+    drop(t);                                                   // it has ended already
+    let q = pin(new Page{n: 2});
+    drop(q);
+    println("{}", q as ?Page == nullptr);
+    unpin(q);
+    drop(q);                                                   // and now it is gone altogether
+    let r = new Page{n: 3};
+    r.end();
+
+    for n in 0..40 as usize {                                      // counted memory of every size, in turn with malloc's
+        let s = alloc(u8, n);
+        let m = malloc(n);
+        drop(s.ptr as rawptr);
+        drop(m);
+    }
+    let s = alloc(i64, 3);
+    let view = s[1..];
+    s[1] = 5;
+    drop(s.ptr as rawptr);
+    println("{} {}", s, view);                                 // every slice of it knows
+    drop(s.ptr as rawptr);
+    let u = unmanaged alloc(i32, 3);
+    drop(u.ptr as rawptr);
+    let again = alloc(i32, 2);
+    again[1] = 7;
+    println("{}", again);
+    println("end");
+}

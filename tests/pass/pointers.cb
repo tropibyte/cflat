@@ -2,7 +2,7 @@
 fn both(a: *i32, b: *f32) -> i32 { *a = 1; *b = 2.0; return *a; }
 fn main() {
     var x: i32 = 0;
-    println("{x}", both(&x, (&x) as *f32));      // the bits of 2.0: the C compiler may not assume a and b differ
+    println("{x}", both(&x, reinterpret(*f32, &x)));      // the bits of 2.0: the C compiler may not assume a and b differ
     let p = c"hi";
     *p = 'J';                                    // *p is mutable (M-3)
     println("{c}", *p);

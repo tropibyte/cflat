@@ -1,0 +1,2 @@
+// expect-error: `unmanaged` goes before `alloc`
+fn main() { let x = unmanaged zero_it(3); }

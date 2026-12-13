@@ -1,0 +1,2 @@
+// expect-error: `foreach` needs `var` or a type
+fn main() { let xs = [1, 2]; foreach (let x in xs) { println("{}", x); } }

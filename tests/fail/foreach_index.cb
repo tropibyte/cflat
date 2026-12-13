@@ -1,0 +1,2 @@
+// expect-error: `foreach` has one variable
+fn main() { let xs = [1, 2]; foreach (var i, x in xs) { println("{}", x); } }

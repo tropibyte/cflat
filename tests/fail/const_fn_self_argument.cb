@@ -1,0 +1,4 @@
+// expect-error: type mismatch for argument `p` of `change`: expected Page, found const Page
+class Page { public: n: i32 = 0, const fn f(self) { change(self); } }
+fn change(p: Page) { p.n = 1; }
+fn main() { }

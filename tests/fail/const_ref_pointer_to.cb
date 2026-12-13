@@ -1,0 +1,4 @@
+// expect-error: can't cast *Page to *const Page
+class Page { }
+fn f(p: const Page, w: Page) { var v = w; *((&v) as *const Page) = p; }
+fn main() { }

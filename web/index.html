@@ -119,6 +119,89 @@ pub fn add_item() {
 
 <section>
   <div>
+    <h2>Objects in a list of your own</h2>
+    <p><code>List&lt;T&gt;</code> is written once, in a script of its own, and works for every type. Others <code>import</code> it.</p>
+    <button id="buytea" onclick="buy('tea', 3.2)">Tea 3.20</button>
+    <button id="buybread" onclick="buy('bread', 2.75)">Bread 2.75</button>
+    <button id="undo" onclick="undo()">Undo</button>
+    <output id="bill">nothing yet</output>
+  </div>
+  <pre data-source="shop"></pre>
+  <pre class="wide" data-source="list"></pre>
+</section>
+<script type="text/cflat" name="list">
+pub class List<T> {
+    data: []T = zero,                       // room for more than there is
+public:
+    immutable len: usize = 0,
+    const fn items(self) -> const []T { return self.data[..self.len]; }
+    fn add(self, x: T) {
+        if self.len == self.data.len {
+            let bigger = alloc(T, self.data.len * 2 + 4);
+            for i, old in self.data { bigger[i] = old; }
+            self.data = bigger;
+        }
+        self.data[self.len] = x;
+        self.len += 1;
+    }
+    fn pop(self) {
+        if self.len == 0 { return; }
+        self.len -= 1;
+        self.data[self.len] = zero;         // let go of it
+    }
+}
+</script>
+<script type="text/cflat" name="shop">
+import page;
+import list;
+
+class Item {
+public:
+    name: str, price: f64, amount: i32 = 1,
+    const fn cost(self) -> f64 { return self.price * self.amount as f64; }
+    const fn line(self) -> str {
+        return format("{} x {}: {.2}\n", self.amount, self.name, self.cost());
+    }
+}
+
+var basket: ?list.List<Item> = nullptr;
+
+fn main() { basket = new list.List<Item>{}; }
+
+fn bill(items: const []const Item) -> str {
+    var text = "";
+    var total = 0.0;
+    for it in items {
+        text = format("{}{}", text, it.line());
+        total += it.cost();
+    }
+    return format("{}total: {.2}", text, total);
+}
+
+fn find(items: const []Item, name: str) -> ?Item {
+    for it in items { if it.name == name { return it; } }
+    return nullptr;
+}
+
+pub fn buy(name: str, price: f64) {
+    let b = basket;
+    if b == nullptr { return; }
+    let old = find(b.items(), name);
+    if old != nullptr { old.amount += 1; }
+    else { b.add(new Item{name: name, price: price}); }
+    page.set_text("#bill", bill(b.items()));
+}
+
+pub fn undo() {
+    let b = basket;
+    if b == nullptr { return; }
+    b.pop();
+    page.set_text("#bill", bill(b.items()));
+}
+</script>
+
+<section>
+  <div>
     <h2>Drawing</h2>
     <p>Click to push the balls away.</p>
     <canvas id="stage" width="480" height="300"></canvas>

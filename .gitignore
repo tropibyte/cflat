@@ -11,3 +11,4 @@ node_modules/
 /memory
 /interop
 /main
+tests/web/compiled.js

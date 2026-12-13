@@ -1,0 +1,4 @@
+// expect-error: `P`, which `A` is like, already has a function `go`
+class P { public: fn go(self) { } }
+class A like P { public: fn go(self) { } }
+fn main() { }

@@ -19,6 +19,7 @@ struct CompileError {
     std::string msg;
     Pos pos;
     std::string note;
+    bool told = false;                             // the note says in which use of a generic this is
 };
 
 // A whole number of up to 1152 bits, in two's complement. Untyped literals need it (SPEC V-3): results are limited to

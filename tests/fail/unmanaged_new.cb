@@ -1,0 +1,4 @@
+// expect-error: an `unmanaged` file can't use `new`
+unmanaged;
+import unmanaged_new_helper;
+fn main() { let c = new unmanaged_new_helper.Card{name: "x"}; println("{}", c.name); }

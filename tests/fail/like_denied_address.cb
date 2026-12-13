@@ -1,0 +1,4 @@
+// expect-error: access denied: `P.w` of a `A` can't be changed
+class P { public: w: i32 = 1 }
+class A like P { const w: i32 = 5, public: property P.w = w; }
+fn main() { let a = new A{}; let p = &a.w; println("{}", *p); }

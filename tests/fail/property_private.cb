@@ -1,0 +1,3 @@
+// expect-error: `w` is private in class `A`
+class A { v: i32 = 1, property w = v; }
+fn main() { let a = new A{}; println("{}", a.w); }

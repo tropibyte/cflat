@@ -1,0 +1,5 @@
+// expect-error: access denied: `number` of a `Account` can only be changed by `Account` and `Bank`
+class Account { public: final mutable(Bank) number: i32 = 0 }
+class Savings : Account { }
+class Bank { }
+fn main() { let a = new Savings{}; a.number = 1; }

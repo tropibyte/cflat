@@ -1,0 +1,5 @@
+// expect-error: `P` and `Q` both bring a function `go`
+class P { public: fn go(self) { } }
+class Q { public: fn go(self) { } }
+class A like P, Q { }
+fn main() { }

@@ -1,0 +1,4 @@
+// expect-error: `>` doesn't apply to Page
+class List<T> { data: []T = zero, public: fn add(self, x: T) { } fn big(self, a: T, b: T) -> bool { return a > b; } }
+class Page { }
+fn main() { let l = new List<Page>{}; let p = new Page{}; l.big(p, p); }

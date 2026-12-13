@@ -22,7 +22,8 @@ struct Type {
     T t;
     const Type* elem = nullptr;                    // Ptr, Slice, Array; the Ptr or Fn that an Opt may hold; the success type of a Result; what a Fn returns
     const Type* err = nullptr;                     // Result
-    uint64_t n = 0;                                // Array
+    uint64_t n = 0;                                // Array; of a class, Slice or Ptr: 1 if it is `const`, so that what it refers to can't be changed through it
+    const Type* bare = nullptr;                    // the same without any `const`: what it is when the program runs
     Decl* decl = nullptr;                          // Named: a Struct, an Enum or a Class
     std::vector<const Type*> params;               // Fn
 
@@ -31,12 +32,15 @@ struct Type {
     bool is_signed() const { return t <= T::Isize; }
     bool is_float() const { return t == T::F32 || t == T::F64; }
     bool is_num() const { return t <= T::F64 || t == T::IntLiteral || t == T::FloatLiteral; }
+    bool is_raw() const { return t == T::Ptr && elem->t == T::Void; }                   // `rawptr`
     bool is_pointer() const { return t == T::Ptr || (t == T::Opt && elem->t == T::Ptr); }
     bool is_enum() const { return t == T::Named && decl->kind == Decl::Enum; }
     bool is_struct() const { return t == T::Named && decl->kind == Decl::Struct; }
+    bool is_view() const { return t == T::Slice || t == T::Str; }                       // a pointer, a length, and whose memory that is
     bool is_class() const { return t == T::Named && decl->kind == Decl::Class; }        // a counted reference to an object
     bool is_ref() const { return is_class() || (t == T::Opt && elem->is_class()); }
-    bool counted() const;                          // does a value hold such references, itself or in a part?
+    bool read_only() const { return is_ref() && object()->n == 1; }                     // a `const Name`, or a `?const Name`
+    bool counted() const;                          // does a value hold such references, or slices, itself or in a part?
     bool is_unit_enum() const { return is_enum() && decl->unit_only; }
     int bits() const                               // of an integer
     {
@@ -45,7 +49,10 @@ struct Type {
     }
     BigInt min() const { return is_signed() ? -BigInt::pow2(bits() - 1) : BigInt(0); }
     BigInt max() const { return BigInt::pow2(is_signed() ? bits() - 1 : bits()) - BigInt(1); }
-    bool goes_up(const Type* to) const;            // can a reference be used as `to`, because a child is also what its parents are, or to may be nullptr?
+    bool constant() const { return (t == T::Ptr || t == T::Slice || is_class()) && n == 1; }
+    bool adds_const(const Type* to) const;         // is `to` the same, but for promises to change less?
+    bool fits(const Type* to) const { return adds_const(to) || (to->t == T::Opt && adds_const(to->elem)); }
+    bool goes_up(const Type* to) const;            // can a reference be used as `to`, because a child is also what its parents are, or to may be nullptr or only reads?
     const Type* object() const { return t == T::Opt ? elem : this; }
     std::string str() const;
 };
@@ -55,14 +62,19 @@ public:
     Types();
     const Type* prim(T t) const { return &prims_[size_t(t)]; }
     const Type* prim(const std::string& name) const;              // null if there is no such type
-    const Type* ptr(const Type* e) { return make(T::Ptr, e, nullptr, 0, nullptr); }
+    const Type* ptr(const Type* e, bool constant = false) { return make(T::Ptr, e, nullptr, constant, nullptr); }
     const Type* opt(const Type* e) { return make(T::Opt, e, nullptr, 0, nullptr); }
-    const Type* slice(const Type* e) { return make(T::Slice, e, nullptr, 0, nullptr); }
+    const Type* slice(const Type* e, bool constant = false) { return make(T::Slice, e, nullptr, constant, nullptr); }
+    const Type* plain(const Type* t) { return make(t->t, t->elem, nullptr, 0, t->decl); }
+    const Type* constant(const Type* t) { return make(t->t, t->elem, nullptr, 1, t->decl); }     // of a class, slice or pointer
     const Type* array(uint64_t n, const Type* e) { return make(T::Array, e, nullptr, n, nullptr); }
     const Type* result(const Type* v, const Type* e) { return make(T::Result, v, e, 0, nullptr); }
     const Type* fn(std::vector<const Type*> params, const Type* ret);
     const Type* fn(const Decl* f);                 // of a declared function
-    const Type* named(Decl* d) { return make(T::Named, nullptr, nullptr, 0, d); }
+    bool any_slice() const { for (auto& x : made_) if (x.second->is(T::Slice)) return true; return false; }
+    void makes_texts() { prims_[size_t(T::Str)].n = 1; }
+    const Type* raw() { return ptr(prim(T::Void)); }              // `rawptr`
+    const Type* named(Decl* d, bool read_only = false) { return make(T::Named, nullptr, nullptr, read_only, d); }
 
 private:
     const Type* make(T t, const Type* elem, const Type* err, uint64_t n, Decl* d);
@@ -113,6 +125,8 @@ enum class X {
     GlobalRef,    // decl
     Field,        // a.text
     ObjField,     // a.text, of the object that a refers to
+    Answer,       // a: the object; text: what; table: which field answers in each class, or "-" where that is denied. Of the type of a
+                  // it is only that test, and the names are ""
     Deref,        // *a
     Index,        // a[b]
     Old,          // inside a compound Assign: what the place held before
@@ -124,6 +138,8 @@ enum class X {
     Widen,        // a, converted without loss
     Known,        // a, a ?*T or ?fn that has been checked, as what it holds
     Cast,         // a as ty
+    AsObject,     // a as ?Name: the object if it is one of class decl, or nullptr. a: a reference, or a rawptr that may be a ticket
+    Ticket,       // a as rawptr: a number that stands for the object, and for how it was known, `const` or not; flag: pin(a)
     Unary,        // text a
     Binary,       // a text b
     Logic,        // a text b: && or ||
@@ -135,11 +151,14 @@ enum class X {
     // built-in functions
     Print,        // parts
     Panic,        // parts
+    Format,       // parts: the text that Print would write
     PanicStr,     // a
     Assert,       // a; text: the source line
-    Alloc,        // of, a: the count
-    Free,         // a
+    Alloc,        // of, a: the count; flag: `unmanaged`, so the memory is not counted
+    Malloc,       // a: the number of bytes; a rawptr
+    Free,         // a: a slice, or a rawptr: a ticket, the start of counted memory, or from malloc
     End,          // a: free(object)
+    Unpin,        // a: the ticket
 };
 
 struct Part {                                      // of what print and panic write
@@ -159,6 +178,7 @@ struct Expr {
     std::vector<std::string> names;
     std::vector<Part> parts;
     std::string text;
+    std::vector<std::pair<Decl*, std::string>> table;
     Local* local = nullptr;
     Decl* decl = nullptr;
     const Type* of = nullptr;
@@ -218,6 +238,7 @@ struct Program {
     std::vector<std::unique_ptr<Module>> modules;  // in the order they were loaded
     std::vector<Decl*> setup;                      // globals and extern functions, each global after the ones it uses
     std::vector<Function> functions;
+    std::vector<Decl*> roots;                      // the virtual functions by number, each as its first version
     Module* entry = nullptr;
 
     std::deque<Expr> exprs;                        // these own the tree

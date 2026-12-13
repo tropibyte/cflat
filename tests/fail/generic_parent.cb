@@ -1,0 +1,4 @@
+// expect-error: a generic class can't have a parent or be like another class
+class B { }
+class A<T> : B { }
+fn main() { }

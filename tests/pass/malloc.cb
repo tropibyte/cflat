@@ -1,0 +1,40 @@
+// SPEC K-49: malloc, and free of a rawptr.
+struct Header { size: i32, kind: i32 }
+class Page { public: n: i32 = 0 }
+var kept: ?rawptr = nullptr;
+fn make(n: usize) -> rawptr { return malloc(n); }
+fn fill(p: rawptr, n: i32) { let h = reinterpret(*Header, p); h.size = n; h.kind += 1; }
+fn main() {
+    let p = malloc(64);
+    println("{}", *reinterpret(*[16]i32, p));                          // zeroed
+    fill(p, 64);
+    fill(p, 65);
+    println("{}", *reinterpret(*Header, p));
+    free(p);
+    let q = make(sizeof(Header) * 2);
+    let hs = reinterpret(*[2]Header, q);
+    hs[1].kind = 7;
+    println("{}", *hs);
+    kept = q;
+    free(kept);                                                        // a ?rawptr too
+    kept = nullptr;
+    free(kept);                                                        // nothing to do
+    let none = malloc(0);
+    free(none);
+    let h = reinterpret(*Header, malloc(8));
+    h.kind = 3;
+    println("{}", *h);
+    free(h as rawptr);
+    for i in 0..1000 { let m = malloc(100000); *reinterpret(*u8, m) = 1; defer free(m); }
+    let page = new Page{n: 4};                                         // tickets and memory, side by side
+    let t = page as rawptr;
+    let m = malloc(16);
+    println("{} {}", m as ?Page == nullptr, t as ?Page == page);
+    free(m);
+    free(page);
+    let counted = alloc(i32, 2);
+    free(counted);
+    let plain = unmanaged alloc(i32, 2);
+    free(plain);
+    println("end");
+}

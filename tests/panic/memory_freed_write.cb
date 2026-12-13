@@ -1,0 +1,8 @@
+// expect-panic: this leads to memory that was freed
+struct Buf { data: []u8 }
+fn main() {
+    let b = Buf{data: alloc(u8, 4)};
+    let c = b;
+    free(b.data);
+    c.data[3] = 1;
+}

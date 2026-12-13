@@ -1,0 +1,4 @@
+// expect-error: type mismatch for argument `x` of `List<i32>.add`: expected i32, found str
+class List<T> { data: []T = zero, public: fn add(self, x: T) { } fn big(self, a: T, b: T) -> bool { return a > b; } }
+class Page { }
+fn main() { let l = new List<i32>{}; l.add("x"); }

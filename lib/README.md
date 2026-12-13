@@ -31,6 +31,9 @@ In CMake: `add_subdirectory(cflat/lib)` and `target_link_libraries(yourprogram P
 - **A panic ends the call, not the program.** The script's other functions can still be called.
 - **Running out of stack is a panic**, and `cflat_set_limit` and `cflat_stop` end a script that loops forever. There is no
   limit on how much a script may `alloc` yet.
+- **`malloc` in a script** gives memory that only the script can free, and its `free` doesn't take the host's.
+- **An object can go to the host as a `rawptr`** (SPEC K-43), which the host can only hand back. It is never a real address.
+- **A slice that a call returns** stays until the next call, also if the script has let go of its memory.
 - **Text that the host gives a script** is copied, and lasts as long as the script keeps it in a global or in memory from
   `alloc`. A slice argument is the host's own memory, and is gone for the script when the call ends.
 
@@ -39,7 +42,7 @@ In CMake: `add_subdirectory(cflat/lib)` and `target_link_libraries(yourprogram P
 | File | What it does | Its model |
 |---|---|---|
 | `src/syntax.cpp` | source text -> syntax tree | `cflat/syntax.py` |
-| `src/check.cpp` | syntax tree -> typed tree; finds every compile error | `cflat/check.py` |
+| `src/check.cpp` | syntax tree -> typed tree; finds every compile error | `cflat/check.py`, `members.py` |
 | `src/tree.cpp` | types, and the typed tree as text | `cflat/types.py`, `tree.py`, `dump.py` |
 | `src/codegen.cpp` | typed tree -> instructions for the interpreter | |
 | `src/vm.cpp` | memory, and running the instructions | |
@@ -50,7 +53,9 @@ The two checkers have to give the same tree and the same errors: `cbc.py tree x.
 
 ## Known differences from a compiled program
 
-- Using freed memory, or a variable of a function that has ended, panics here. In a compiled program it is undetected.
+- Using `unmanaged` memory after `free`, a pointer into memory that is gone, or a variable of a function that has ended, panics here. In a compiled program it is
+  undetected. A slice of counted memory that was freed panics in both.
+- One script runs on one thread at a time, so its counts are plain numbers. Those of a compiled program are safe with threads (SPEC K-27).
   A pointer to a variable of an inner block that has ended is undetected in both (SPEC section 16).
 - After a panic the host can go on and call the script again. Objects that the interrupted functions held stay in memory until the
   script is replaced, because a panic lets go of nothing (SPEC K-13). `free` still ends them.

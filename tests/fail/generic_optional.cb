@@ -1,0 +1,3 @@
+// expect-error: only a pointer, a function or an object can be nullptr, not a i32
+struct A<T> { p: ?T }
+fn main() { let a: A<i32> = zero; }

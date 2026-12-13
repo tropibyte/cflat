@@ -1,0 +1,3 @@
+// expect-error: `unmanaged;` has to be at the top of the file
+fn main() { }
+unmanaged;

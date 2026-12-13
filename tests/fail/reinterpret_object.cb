@@ -1,0 +1,5 @@
+// expect-error: can't reinterpret *Real as *Fake
+class Q { public: n: i32 = 0 }
+class Real { public: q: const Q }
+class Fake { public: q: Q }
+fn main() { var v = new Real{q: new Q{}}; let f = *reinterpret(*Fake, &v); f.q.n = 7; }

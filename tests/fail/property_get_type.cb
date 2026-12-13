@@ -1,0 +1,3 @@
+// expect-error: type mismatch
+class A { property w: i32 { get { return "x"; } } }
+fn main() { }

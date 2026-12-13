@@ -1,0 +1,3 @@
+// expect-error: this function isn't virtual, so no child can replace it, and `final` adds nothing
+class A { public: final fn close(self) { } }
+fn main() { }

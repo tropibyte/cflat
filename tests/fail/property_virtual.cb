@@ -1,0 +1,3 @@
+// expect-error: `virtual` is for functions
+class A { v: i32 = 1, virtual property w = v; }
+fn main() { }

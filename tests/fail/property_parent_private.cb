@@ -1,0 +1,4 @@
+// expect-error: `v` is private in class `P`
+class P { v: i32 = 1 }
+class A : P { property w = v; }
+fn main() { }

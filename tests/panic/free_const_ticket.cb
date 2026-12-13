@@ -1,0 +1,3 @@
+// expect-panic: free: this ticket was made from a `const` reference, so the object can only be read
+class Page { }
+fn main() { let p = new Page{}; let t = (p as const Page) as rawptr; free(t); }

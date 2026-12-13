@@ -1,0 +1,4 @@
+// expect-error: `w` is private in `A` and public in `P`
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { w: i32 = 2 }
+fn main() { }

@@ -1,0 +1,5 @@
+// expect-error: so no function can replace both
+class P { public: virtual fn go(self) { } }
+class Q { protected: virtual fn go(self) { } }
+class A like P, Q { override fn go(self) { } }
+fn main() { }

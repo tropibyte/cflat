@@ -1,0 +1,88 @@
+// SPEC V-9, V-10, K-43 to K-45: objects as tickets for C, and finding out what an object is.
+struct Pt { x: i32, y: i32 }
+class Part { public: n: i32 = 0, ~Part() { println("(part {} is gone)", self.n); } }
+class Button : Part { public: clicks: i32 = 0, fn click(self) { self.clicks += 1; } }
+class Other { public: n: i32 = 0 }
+class Box like Part { public: n: i32 = 40 }
+struct Slot { at: rawptr, maybe: ?rawptr }
+var kept: ?rawptr = nullptr;
+
+fn on_event(data: rawptr) {                                        // as C would call it
+    let b = data as ?Button;
+    if b != nullptr { b.click(); println("button {} {}", b.n, b.clicks); }
+    let p = data as ?Part;
+    if p != nullptr { println("part {}", p.n); } else { println("no part"); }
+}
+fn job(data: rawptr) {
+    let p = data as ?Part;
+    unpin(data);                                                   // now only `p` holds it
+    if p != nullptr { println("job {}", p.n); }
+    p_done();
+}
+fn p_done() { println("job is done"); }
+fn make(n: i32) -> Part { return new Button{n: n}; }
+
+fn main() {
+    println("-- what is it?");
+    let parts: [3]Part = [new Button{n: 1}, new Part{n: 2}, make(3)];
+    for p in parts {
+        let b = p as ?Button;
+        if b != nullptr { b.click(); print("{} ", b.clicks); } else { print("no "); }
+    }
+    println("");
+    let only: const Part = parts[0];
+    let c = only as ?const Button;
+    if c != nullptr { println("{}", c.clicks); }
+    var none: ?Part = nullptr;
+    println("{} {}", none as ?Button == nullptr, (parts[1] as ?Button) == nullptr);
+    let boxed: Part = new Box{};
+    println("{} {}", (boxed as ?Box) == nullptr, (boxed as ?Button) == nullptr);
+    println("{}", make(9) as ?Button != nullptr);
+
+    println("-- a loan");
+    on_event(parts[0] as rawptr);
+    on_event(parts[1] as rawptr);
+    on_event(new_other() as rawptr);
+    println("{}", parts[0] as rawptr == parts[0] as rawptr);
+    let t = only as rawptr;
+    println("{} {} {}", t as ?Part == nullptr, t as ?const Part == nullptr, t == parts[0] as rawptr);
+    kept = none as ?rawptr;
+    println("{}", kept == nullptr);
+    { let short = new Part{n: 5}; kept = short as rawptr; let s = Slot{at: short as rawptr, maybe: kept}; println("{}", s.at as ?Part == short); }
+    let k = kept;
+    if k != nullptr { println("{}", k as ?Part == nullptr); }      // nobody held it
+    println("{}", kept as ?Part == nullptr);
+
+    println("-- pinned");
+    let w = pin(new Part{n: 6});
+    println("waiting");
+    job(w);
+    println("{}", w as ?Part == nullptr);
+    let two = pin(parts[2]);
+    println("{}", pin(parts[2]) == two);
+    unpin(two);
+    unpin(two);
+    let f = pin(new Part{n: 7});
+    let fp = f as ?Part;
+    if fp != nullptr { free(fp); }                                 // on purpose: it ends, and the pin is no trouble
+    println("{}", f as ?Part == nullptr);
+    unpin(f);
+
+    println("-- plain memory");
+    var pt = Pt{x: 1, y: 2};
+    let r = (&pt) as rawptr;
+    let back = reinterpret(*Pt, r);
+    back.x = 10;
+    println("{} {}", pt, r as ?Part == nullptr);
+    var fl: f32 = 1.0;
+    println("{x}", *reinterpret(*u32, &fl));
+    let at = reinterpret(usize, &pt);
+    println("{}", reinterpret(*i32, at) == reinterpret(*i32, &pt));
+    let m = unmanaged alloc(Pt, 1);
+    m[0] = pt;
+    println("{}", *reinterpret(*Pt, m.ptr as rawptr));
+    free(m);
+    println("-- end");
+}
+var other: ?Other = nullptr;
+fn new_other() -> Other { let o = new Other{n: 8}; other = o; return o; }

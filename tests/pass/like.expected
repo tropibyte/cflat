@@ -1,0 +1,38 @@
+2.0 2.0 2.0 90.0
+6.0 6.0 6.0 6.0 90.0
+10.0 12 12
+20.0 5.0 5.0
+a Square can't be skewed
+a Square can't be skewed
+square square flat flat
+sq 25.00
+sq 25.00
+true true true
+Square{name: "sq", angle: 90.0, changes: 12, side: 1.5} Square{name: "sq", angle: 90.0, changes: 12, side: 1.5} Square{name: "sq", angle: 90.0, changes: 12, side: 1.5}
+-- a child of one that is like others
+4.0 16.5 square 90.0
+-- answered by functions
+640.0 480.0 307200.0 rectangle screen
+Screen{pixels: [811, 461], changes: 2, title: "screen"} 2544.0
+monitor 373871.00
+-- like a class that is like others
+8.0 8.0 64.0 photo flat 100
+-- together
+1301.0
+square red rectangle square rectangle 
+also a rhombus of 1.5
+and that isn't
+(rectangle unit is gone)
+-- fields of every sort
+(tag 18 is gone)
+Pt{x: 150, y: 2} [7, 13, 18] 13 [0, 4] 3 7
+13 18 
+(tag 13 is gone)
+(tag 6 is gone)
+Pt{x: 150, y: 0} [1, 7, 6] 7 [0, 4] 3 1
+7 6 
+(tag 7 is gone)
+-- end
+(rectangle unit is gone)
+(square tile is gone)
+(square sq is gone)

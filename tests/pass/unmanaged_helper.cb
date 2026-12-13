@@ -1,0 +1,11 @@
+// Nothing in this file is counted.
+unmanaged;
+
+pub struct Pool { nums: []i32, used: usize }
+
+pub fn Pool.make(n: usize) -> Pool { return Pool{nums: alloc(i32, n), used: 0}; }
+pub fn Pool.add(self: *Pool, n: i32) { self.nums[self.used] = n; self.used += 1; }
+pub fn Pool.end(self: *Pool) { free(self.nums); self.nums = zero; }
+pub fn raw(n: usize) -> []i32 { return alloc(i32, n); }
+pub fn address(n: usize) -> *i32 { let s = alloc(i32, n); s[0] = 77; return &s[0]; }
+pub fn first(xs: []i32) -> i32 { return xs[0]; }     // it may be given memory that is counted

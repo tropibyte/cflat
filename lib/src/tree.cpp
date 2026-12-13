@@ -10,6 +10,8 @@ namespace cb {
 
 bool Type::counted() const
 {
+    if (t == T::Str) return n != 0;                    // set for a program that makes texts; in others there is nothing to count
+    if (t == T::Slice) return true;                    // it refers to the memory from `alloc` or `format` that it is a view of
     if (t == T::Opt || t == T::Array) return elem->counted();
     if (t == T::Result) return elem->counted() || err->counted();
     if (t != T::Named) return false;
@@ -25,8 +27,26 @@ bool Type::counted() const
 bool Type::goes_up(const Type* to) const
 {
     if (!is_ref() || !to->is_ref() || (t == T::Opt && to->t != T::Opt)) return false;
-    auto& line = object()->decl->line;
-    return std::find(line.begin(), line.end(), to->object()->decl) != line.end();
+    if (read_only() && !to->read_only()) return false;             // what only reads never becomes one that doesn't
+    auto& kinds = object()->decl->kinds;
+    return std::find(kinds.begin(), kinds.end(), to->object()->decl) != kinds.end();
+}
+
+// These are the same values, so nothing has to be done to convert one. What can be written to has to stay what it is: a `[]Page` is no
+// `[]const Page`, or somebody could put a `const Page` into it.
+bool Type::adds_const(const Type* to) const
+{
+    if (this == to) return true;
+    if (t != to->t || bare != to->bare) return false;
+    switch (t) {
+    case T::Named: return is_class() && to->constant();
+    case T::Ptr: case T::Slice: return to->constant() && elem->adds_const(to->elem);
+    case T::Opt: case T::Array: return elem->adds_const(to->elem);
+    case T::Fn:                                        // it is given what `to` is given, and the caller of `to` gets what it gives
+        for (size_t i = 0; i < params.size(); i++) if (!to->params[i]->adds_const(params[i])) return false;
+        return elem->adds_const(to->elem);
+    default: return false;
+    }
 }
 
 static const char* const NAMES[] = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64",
@@ -35,12 +55,12 @@ static const char* const NAMES[] = {"i8", "i16", "i32", "i64", "isize", "u8", "u
 std::string Type::str() const
 {
     switch (t) {
-    case T::Ptr: return "*" + elem->str();
+    case T::Ptr: return is_raw() ? "rawptr" : (n ? "const *" : "*") + elem->str();
     case T::Opt: return "?" + elem->str();
-    case T::Slice: return "[]" + elem->str();
+    case T::Slice: return (n ? "const []" : "[]") + elem->str();
     case T::Array: return cat("[", n, "]", elem->str());
     case T::Result: return (elem->is(T::Void) ? "!" : elem->str() + " ! ") + err->str();
-    case T::Named: return decl->name;
+    case T::Named: return (read_only() ? "const " : "") + decl->name;
     case T::Fn: {
         std::string s = "fn(";
         for (size_t i = 0; i < params.size(); i++) s += (i ? ", " : "") + params[i]->str();
@@ -56,6 +76,7 @@ Types::Types()
         prims_.emplace_back();
         prims_.back().t = T(i);
     }
+    for (Type& t : prims_) t.bare = &t;
 }
 
 const Type* Types::prim(const std::string& name) const
@@ -74,6 +95,11 @@ const Type* Types::make(T t, const Type* elem, const Type* err, uint64_t n, Decl
         slot->err = err;
         slot->n = n;
         slot->decl = d;
+        Type* made = slot.get();                       // the slot stays where it is while others are made
+        made->bare = made;
+        const Type* plain = make(t, elem ? elem->bare : nullptr, err ? err->bare : nullptr, t == T::Array ? n : 0, d);
+        made->bare = plain;
+        return made;
     }
     return slot.get();
 }
@@ -86,6 +112,12 @@ const Type* Types::fn(std::vector<const Type*> params, const Type* ret)
         slot->t = T::Fn;
         slot->elem = ret;
         slot->params = std::move(params);
+        Type* made = slot.get();
+        made->bare = made;
+        std::vector<const Type*> plain;
+        for (const Type* q : made->params) plain.push_back(q->bare);
+        made->bare = fn(std::move(plain), ret->bare);
+        return made;
     }
     return slot.get();
 }
@@ -140,12 +172,12 @@ struct Dumper {
     std::string type(const Type* t)
     {
         switch (t->t) {
-        case T::Ptr: return "*" + type(t->elem);
+        case T::Ptr: return (t->n ? "const *" : "*") + type(t->elem);
         case T::Opt: return "?" + type(t->elem);
-        case T::Slice: return "[]" + type(t->elem);
+        case T::Slice: return (t->n ? "const []" : "[]") + type(t->elem);
         case T::Array: return cat("[", t->n, "]", type(t->elem));
         case T::Result: return "(" + type(t->elem) + "!" + type(t->err) + ")";
-        case T::Named: return path(t->decl);
+        case T::Named: return (t->read_only() ? "const " : "") + path(t->decl);
         case T::Fn: {
             std::string s = "fn(";
             for (size_t i = 0; i < t->params.size(); i++) s += (i ? "," : "") + type(t->params[i]);
@@ -180,9 +212,9 @@ struct Dumper {
     {
         static const char* const names[] = {
             "IntLit", "FloatLit", "BoolLit", "StrLit", "TextPtr", "Zero", "Null", "StructLit", "New", "EnumLit", "ArrayLit", "FnRef", "SizeOf",
-            "LocalRef", "GlobalRef", "Field", "ObjField", "Deref", "Index", "Old", "AddrOf", "Len", "SlicePtr", "SliceOf", "Widen", "Known",
-            "Cast", "Unary", "Binary", "Logic", "Try", "Catch", "Call", "CallVirtual", "CallValue", "Print", "Panic", "PanicStr", "Assert", "Alloc", "Free",
-            "End"};
+            "LocalRef", "GlobalRef", "Field", "ObjField", "Answer", "Deref", "Index", "Old", "AddrOf", "Len", "SlicePtr", "SliceOf", "Widen", "Known",
+            "Cast", "AsObject", "Ticket", "Unary", "Binary", "Logic", "Try", "Catch", "Call", "CallVirtual", "CallValue", "Print", "Panic", "Format", "PanicStr", "Assert", "Alloc", "Malloc", "Free",
+            "End", "Unpin"};
         if (!e) { out += "-"; return; }
         out += cat("(", names[int(e->kind)], ":", type(e->ty), "@", e->pos.line, ".", e->pos.col, e->lv ? e->mut ? "!" : "=" : "");
         switch (e->kind) {
@@ -206,8 +238,15 @@ struct Dumper {
         case X::ArrayLit: for (auto a : e->args) kids({a}); break;
         case X::SizeOf: out += " " + type(e->of); break;
         case X::LocalRef: out += " " + local(e->local); break;
+        case X::AsObject: kids({e->a}); out += " " + path(e->decl); break;
+        case X::Ticket: kids({e->a}); if (e->flag) out += " pin"; break;
         case X::GlobalRef: case X::FnRef: out += " " + path(e->decl); break;
         case X::Field: case X::ObjField: kids({e->a}); out += " " + e->text; break;
+        case X::Answer:
+            kids({e->a});
+            out += " " + e->text;
+            for (auto& r : e->table) out += " " + path(r.first) + "=" + r.second;
+            break;
         case X::Zero: case X::Null: case X::Old: break;
         case X::SliceOf: kids({e->a, e->b, e->c}); break;
         case X::Index: case X::Catch: kids({e->a, e->b}); break;
@@ -215,9 +254,9 @@ struct Dumper {
         case X::Binary: case X::Logic: out += " " + e->text; kids({e->a, e->b}); break;
         case X::Call: case X::CallVirtual: out += " " + path(e->decl); for (auto a : e->args) kids({a}); break;
         case X::CallValue: kids({e->a}); for (auto a : e->args) kids({a}); break;
-        case X::Print: case X::Panic: parts(e); break;
+        case X::Print: case X::Panic: case X::Format: parts(e); break;
         case X::Assert: kids({e->a}); out += ' '; quoted(e->text); break;
-        case X::Alloc: out += " " + type(e->of); kids({e->a}); break;
+        case X::Alloc: out += (e->flag ? " unmanaged " : " ") + type(e->of); kids({e->a}); break;
         default: kids({e->a});
         }
         out += ")";
@@ -309,7 +348,8 @@ std::string dump(const Program& p)
             if (it->kind == Decl::Struct || it->kind == Decl::Class) {
                 d.out += (it->kind == Decl::Class ? "class " : "struct ") + d.path(it.get());
                 if (it->parent) d.out += ":" + d.path(it->parent);
-                for (auto f : it->slots) d.out += " " + f->name + "=" + d.path(f);
+                for (auto c : it->kinds) if (std::find(it->line.begin(), it->line.end(), c) == it->line.end()) d.out += " like " + d.path(c);
+                for (auto& s : it->slots) d.out += cat(" ", s.first, ".", p.roots[s.first]->name, "=", s.second ? d.path(s.second) : "-");
                 for (auto& f : it->rfields) d.out += " " + f.name + ":" + d.type(f.ty);
                 d.out += "\n";
             } else if (it->kind == Decl::Enum) {

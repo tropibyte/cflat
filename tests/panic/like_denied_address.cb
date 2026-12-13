@@ -1,0 +1,5 @@
+// expect-panic: access denied: `Rhombus.angle` of a `Fan` can't be changed
+class Rhombus { public: angle: f64 = 1.0, other: i32 = 0, virtual fn skew(self, a: f64) { self.angle = a; } }
+class Fan like Rhombus { public: half: f64 = 4.0, other: i32 = 1, property Rhombus.angle { get { return self.half * 2.0; } set(a) { self.half = a / 2.0; } } override fn skew(self, a: f64) { } }
+fn point(r: Rhombus) -> *f64 { return &r.angle; }
+fn main() { let r = new Rhombus{}; *point(r) = 2.0; println("{}", r.angle); let f = new Fan{}; point(f); }

@@ -1,0 +1,48 @@
+// SPEC K-37: what is `final` is not for children.
+class Account {
+    friend Auditor;
+public:
+    immutable balance: i64 = 0,
+    final immutable number: str,
+    immutable final mutable(Bank) limit: i64 = 0,
+    protected final immutable notes: i32 = 0,
+    const opened: str = "today",
+    final immutable property id = number;
+    virtual fn fee(self) -> i64 { return 5; }
+    fn close(self) { self.number = "closed"; self.notes += 1; }
+}
+class Savings : Account {
+public:
+    final override fn fee(self) -> i64 { return 0; }
+    fn deposit(self, n: i64) { self.balance += n; }
+    fn seen(self) -> i32 { return self.notes; }
+}
+class Kids : Savings { public fn both(self) -> i64 { return self.fee() + Account.fee(self); } }
+class Bank { public fn raise(self, a: Account) { a.limit += 100; } }
+class Auditor { public fn fix(self, a: Account) { a.number = "fixed"; a.id = "fixed too"; } }
+
+class Rhombus { public: angle: i32 = 1, virtual fn skew(self, a: i32) { self.angle = a; } }
+class Square like Rhombus { public: final immutable angle: i32 = 90, override fn skew(self, a: i32) { println("no"); } }
+class Trusting like Rhombus { public: final mutable(Rhombus) angle: i32 = 90 }          // Rhombus's own functions may
+class Alike like Savings { public: balance: i64 = 7, number: str = "alike", limit: i64 = 1, notes: i32 = 0, opened: str = "never" }
+
+fn main() {
+    let k = new Kids{number: "K-1"};
+    let a: Account = k;
+    k.deposit(10);
+    new Bank{}.raise(k);
+    println("{} {} {}", k, a.fee(), k.both());
+    new Auditor{}.fix(a);
+    println("{} {}", k.number, k.id);
+    k.close();
+    println("{} {} {}", k.number, k.seen(), a.opened);
+    let q: Rhombus = new Square{};
+    q.skew(3);
+    let t = new Trusting{};
+    t.skew(4);
+    println("{} {}", q.angle, t.angle);
+    let l = new Alike{};
+    l.deposit(1);
+    l.close();
+    println("{} {}", l, l.fee());
+}

@@ -1,0 +1,3 @@
+// expect-error: this property has two `get`
+class A { property w: i32 { get { return 1; } get { return 2; } } }
+fn main() { }

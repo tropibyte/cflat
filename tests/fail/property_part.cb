@@ -1,0 +1,4 @@
+// expect-error: can only be changed as a whole
+struct Pt { x: i32 }
+class A { public: property w: Pt { get { return Pt{x: 1}; } set(p) { } } }
+fn main() { let a = new A{}; a.w.x = 3; }

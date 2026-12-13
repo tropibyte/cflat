@@ -1,0 +1,35 @@
+// SPEC K-25, K-26: memory that nobody counts, for one `alloc` or for a whole file.
+import unmanaged_helper;
+class Tag { public: name: str, ~Tag() { println("({} is gone)", self.name); } }
+var unmanaged = 1;                              // a name like any other
+
+fn lasting(n: i32) -> *i32 {
+    let s = unmanaged alloc(i32, 2);            // stays when s goes
+    s[1] = n;
+    return &s[1];
+}
+
+fn main() {
+    let p = lasting(5);
+    println("{}", *p);
+    let s = unmanaged alloc(?Tag, 2);           // the memory isn't counted, and the objects in it are
+    s[0] = new Tag{name: "a"};
+    s[1] = new Tag{name: "b"};
+    free(s);
+    println("freed");
+    unmanaged alloc(u8, 1);
+    unmanaged += 1;
+
+    var pool = unmanaged_helper.Pool.make(3);
+    pool.add(unmanaged);
+    pool.add(8);
+    println("{}", pool);
+    pool.end();
+    let raw = unmanaged_helper.raw(2);
+    println("{}", raw);
+    free(raw);
+    println("{}", *unmanaged_helper.address(3));
+    let mine = alloc(i32, 2);
+    mine[0] = 11;
+    println("{}", unmanaged_helper.first(mine));
+}

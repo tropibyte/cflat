@@ -1,0 +1,2 @@
+// expect-error: `{s}` needs bytes, as a slice or an array of u8, found str
+fn main() { println("{s}", "abc"); }

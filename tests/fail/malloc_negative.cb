@@ -1,0 +1,2 @@
+// expect-error: integer literal -1 doesn't fit in usize
+fn main() { let p = malloc(-1); }

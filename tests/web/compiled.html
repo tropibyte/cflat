@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Compiled C♭ in a page: tests</title></head>
+<body>
+<!-- First: python3 cbc.py web tests/web/compiled.cb -o tests/web/compiled.js -->
+<script src="compiled.js"></script>
+<h1>Compiled C♭ in a page: <span id="verdict">running…</span></h1>
+<p id="state"></p> <button id="b">b</button> <input id="field"> <p id="out"></p>
+<canvas id="c" width="200" height="100" style="width:100px;height:50px;position:absolute;left:300px;top:0"></canvas>
+<ul id="results"></ul>
+<script>
+const held = [], errors = [], logged = [];
+cflat.onerror = e => errors.push(e.message);
+const log = console.log; console.log = (...a) => { logged.push(a.join(' ')); log(...a); };
+cflat.provide('host', { add: (a, b) => a + b, fail: () => { throw new Error('no luck'); }, store: p => { held[0] = p; }, fetch: () => held[0] });
+(async () => {
+    await cflat.ready;
+    let failed = 0, total = 0;
+    const $ = s => document.querySelector(s), wait = ms => new Promise(r => setTimeout(r, ms));
+    const check = (name, ok, got) => {
+        total++;
+        if (!ok) failed++;
+        const li = document.createElement('li');
+        li.textContent = (ok ? 'ok   ' : 'FAIL ') + name + (ok ? '' : ': ' + JSON.stringify(got, (_, v) => typeof v === 'bigint' ? v + 'n' : v));
+        $('#results').append(li);
+    };
+    const same = (name, got, want) => check(name, Object.is(got, want), got);
+    const throws = (name, f, status, text) => { try { f(); check(name, false, 'it did not throw'); } catch (e) { check(name, e.status === status && e.message.includes(text), [e.status, e.message]); } };
+    same('main ran', $('#state').textContent, 'ready');
+    check('println goes to the console', logged.includes('main 3.5'), logged);
+    $('#b').click(); $('#b').click();
+    same('events and print_into', $('#out').textContent, '2 clicks on b\n');
+    $('#field').dispatchEvent(new KeyboardEvent('keydown', { key: 'k' }));
+    const box = $('#c').getBoundingClientRect();
+    $('#c').dispatchEvent(new MouseEvent('click', { clientX: box.left + 10, clientY: box.top + 20 }));
+    await wait(120);
+    check('keys, timers, the mouse in a canvas', state().includes('k') && state().includes('later') && state().includes('20,40'), state());
+    const c = counts();
+    check('an array comes back', c instanceof Int32Array && c[0] === 2 && c[1] === 3 && c[2] > 1, c);
+    check('drawing', $('#c').getContext('2d').getImageData(20, 15, 1, 1).data[0] === 255, 0);
+    same('text both ways', hello('wörld ♭'), 'hello wörld ♭');
+    same('an array goes in', sum([1.5, 2, 3]), 6.5);
+    const xs = new Int32Array([1, 2, 3]); double(xs);
+    same('and can be changed', xs.join(), '2,4,6');
+    throws('a panic', () => panics(9), 'panic', 'compiled.cb:36: index 9 is out of bounds for length 3');
+    same('ends only the call', panics(1), 2);
+    throws('an error', () => fails(5), 'error', 'too big');
+    same('or its value', fails(1), 1);
+    throws('endless recursion', () => deep(1), 'panic', 'stack overflow');
+    same('is a panic like others', hello('again'), 'hello again');
+    throws('a number that does not fit', () => small(300), 'misuse', 'argument `n` of `small` is 300, which does not fit in u8');
+    throws('too few arguments', () => sum(), 'misuse', '`sum` takes 1 argument(s), and was given 0');
+    same('a big number', big(), 2n ** 64n - 1n);
+    same('an object as text', item(), 'Item{name: "tea", n: 1}');
+    throws('a JavaScript exception is a panic', ask_fail, 'panic', 'no luck');
+    throws('a function that nobody provides', ask_missing, 'panic', 'nothing provides `host.missing`');
+    throws('no such element', nowhere, 'panic', 'nothing on this page matches "#nowhere"');
+    same('functions both ways', apply(give(), 5), 15);
+    same('and called from here', give()(4), 12);
+    lend(); const a = look(); drop(); const b = look(); held[0] = 12345; const d = look();
+    same('a rawptr goes out and back', [a, b, d].join(), '7,-1,-1');
+    const before = ended(); for (let i = 0; i < 1000; i++) item();
+    check('objects end', ended() - before >= 999, ended() - before);
+    check('scripts by name', cflat.scripts.compiled.hello('x') === 'hello x' && typeof main === 'undefined', Object.keys(cflat.scripts));
+    same('no errors', errors.join(), '');
+    $('#verdict').textContent = failed ? `${failed} of ${total} FAILED` : `all ${total} passed`;
+})().catch(e => { document.getElementById('verdict').textContent = 'FAILED: ' + e.stack; });
+</script>
+</body>
+</html>

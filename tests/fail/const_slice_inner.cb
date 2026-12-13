@@ -1,0 +1,4 @@
+// expect-error: type mismatch: expected const []Page, found const []const Page
+class Page { public: n: i32 = 0, nums: [3]i32 = [1, 2, 3], immutable fixed: [2]i32 = [4, 5] }
+fn f(xs: const []const Page) { let ys: const []Page = xs; }
+fn main() { }

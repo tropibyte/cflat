@@ -1,0 +1,3 @@
+// expect-error: is answered by a function, so it has no address
+class A { public: property w: i32 { get { return 1; } set(n) { } } }
+fn main() { let a = new A{}; let p = &a.w; println("{}", *p); }

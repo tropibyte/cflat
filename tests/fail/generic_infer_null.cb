@@ -1,0 +1,3 @@
+// expect-error: can't tell what `T` is in `f`
+fn f<T>(p: ?*T) { }
+fn main() { f(nullptr); }

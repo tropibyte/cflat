@@ -1,0 +1,3 @@
+// expect-error: `rawptr` is a builtin type and can't be redefined
+struct rawptr { }
+fn main() { }

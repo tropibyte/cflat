@@ -1,0 +1,5 @@
+// expect-error: can't be changed in part
+struct Pt { x: i32 }
+class P { public: at: Pt, fn go(self) { self.at.x = 1; } }
+class A like P { public: property P.at { get { return Pt{x: 1}; } set(p) { } } }
+fn main() { }

@@ -1,4 +1,0 @@
-// expect-error: `like` isn't built yet
-class A { }
-class B like A { }
-fn main() { }

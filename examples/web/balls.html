@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compiled C♭</title>
+<style>
+  body { margin: 0 auto; max-width: 940px; padding: 24px 20px; font: 16px/1.5 system-ui, sans-serif; color: #1d2733; background: #f4f6f9; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  canvas { width: 100%; background: #fff; border: 1px solid #d8dee6; border-radius: 8px; cursor: crosshair; display: block; margin: 14px 0; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid #2b5fd9; border-radius: 6px; color: #2b5fd9; background: #fff; cursor: pointer; }
+  span { margin-left: 14px; font-weight: 600; }
+</style>
+<script src="balls.js"></script>                        <!-- the C♭ program, compiled by `cbc web` -->
+</head>
+<body>
+<h1>Compiled C♭</h1>
+<p>Every ball can hit every other one. Click to push them away.</p>
+<canvas id="stage" width="900" height="500"></canvas>
+<button id="more" onclick="more(100)">100 more</button> <button onclick="more(-100)">100 fewer</button>
+<span id="count">300 balls</span> <span id="speed"></span>
+</body>
+</html>

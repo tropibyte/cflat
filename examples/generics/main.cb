@@ -1,0 +1,45 @@
+// Generics: the same list and map for every type. `List<i32>` is checked and compiled as if it had been written for i32.
+import list;
+import map;
+
+struct Pair<A, B> { first: A, second: B }
+fn Pair.swap(self) -> Pair<B, A> { return Pair<B, A>{first: self.second, second: self.first}; }
+
+fn largest<T>(xs: const []T) -> T { var best = xs[0]; for x in xs { if x > best { best = x; } } return best; }
+fn pick<T>(which: bool, a: T, b: T) -> T { if which { return a; } return b; }
+
+class Card { public: name: str, ~Card() { println("({} is gone)", self.name); } }
+
+fn square(n: i32) -> i32 { return n * n; }
+fn even(n: i32) -> bool { return n % 2 == 0; }
+fn label(n: i32) -> str { return format("<{}>", n); }
+fn shorter(a: str, b: str) -> bool { return a.len < b.len; }
+fn show(word: str, n: i32) { println("  {}: {}", word, n); }
+
+fn main() {
+    let nums = new list.List<i32>{};
+    for i in 1..11 { nums.add(i); }
+    println("{} numbers, the largest is {}", nums.len, largest(nums.items()));
+    println("{}", nums.where(even).map(square).items());
+    println("{}", nums.map(label).items());
+
+    let fruit = ["pear", "fig", "banana", "apple"];
+    let words = list.List<str>.of(fruit[..]);
+    words.sort(shorter);
+    println("{}", words.items());
+
+    let count = map.text_map<i32>();
+    for w in ["b", "a", "b", "c", "b", "a"] { count.set(w, count.or(w, 0) + 1); }
+    println("{} words; a {}, b {}, z {}", count.len, count.or("a", 0), count.or("b", 0), count.or("z", 0));
+    count.each(show);
+
+    let cards = new list.List<Card>{};
+    cards.add(new Card{name: "ace"});
+    cards.add(new Card{name: "king"});
+    cards.pop();                                      // nobody wants it
+    println("{} left, {}", cards.len, cards.at(0).name);
+
+    println("{}", Pair<str, i32>{first: "one", second: 1}.swap());
+    let halves = [2.5, 1.5];
+    println("{} {} {}", largest(halves[..]), pick(true, "yes", "no"), pick<i64>(false, 1, 2));
+}

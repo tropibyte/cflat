@@ -1,0 +1,3 @@
+// expect-error: a destructor can't be `final`
+class A { final ~A() { } }
+fn main() { }

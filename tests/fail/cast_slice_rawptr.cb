@@ -1,0 +1,3 @@
+// expect-error: can't cast *S to rawptr
+struct S { xs: []i32 }
+fn main() { var s = S{xs: zero}; let q = (&s) as rawptr; }

@@ -389,13 +389,72 @@ struct Parser {
         if (adjacent_twice("+") || adjacent_twice("-")) fail("C♭ has no ++ or --; write `x += 1`", pos());
     }
 
+    // ---- the types of a generic ----
+    std::vector<std::pair<size_t, Token>> split;       // the tokens that close_types() has cut, while it may not count
+    void close_types()                                 // the `>` after types. In `List<List<i32>>` it is half of a `>>`
+    {
+        const Token& t = peek();
+        if (t.kind == Token::Op && (t.text == ">>" || t.text == ">=" || t.text == ">>=")) {
+            split.emplace_back(i, t);
+            toks[i].text = toks[i].text.substr(1);
+            toks[i].pos.col++;
+        } else {
+            expect(">");
+        }
+    }
+    void type_args(std::vector<Node*>& out)            // what is between `<` and `>`, both included
+    {
+        expect("<");
+        do out.push_back(type()); while (accept(","));
+        close_types();
+    }
+    // The same in an expression, where `<` may also compare. It is a list of types if it can be one, and what comes after it
+    // couldn't come after a `>` that compares, or is a `(`.
+    bool try_type_args(std::vector<Node*>& out)
+    {
+        size_t start = i;
+        split.clear();
+        try {
+            type_args(out);
+            for (const char* x : {"(", ".", ")", ",", ";", "]"}) if (at(x)) return true;
+            if (at("{") && !no_struct) return true;
+        } catch (const CompileError&) {
+        }
+        for (size_t k = split.size(); k-- > 0;) toks[split[k].first] = split[k].second;
+        i = start;
+        return false;
+    }
+    std::vector<std::string> type_params()
+    {
+        std::vector<std::string> out;
+        if (!accept("<")) return out;
+        do {
+            Pos p = pos();
+            std::string name = ident("a name for a type");
+            if (std::find(out.begin(), out.end(), name) != out.end()) fail(cat("`", name, "` is there twice"), p);
+            out.push_back(name);
+        } while (accept(","));
+        expect(">");
+        return out;
+    }
+
     // ---- items ----
     void module()
     {
+        if (unmanaged_line()) {
+            next(), next();
+            m.unmanaged = true;
+        }
         while (peek().kind != Token::End) {
+            if (unmanaged_line()) fail("`unmanaged;` has to be at the top of the file", pos(), "it is about the whole file");
             if (word("class", at("pub") ? 1 : 0)) class_decl();
             else item();
         }
+    }
+
+    bool unmanaged_line() const
+    {
+        return peek().kind == Token::Id && peek().text == "unmanaged" && peek(1).kind == Token::Op && peek(1).text == ";";
     }
 
     // Is this `w` with a name after it? `class`, `new` and others are words only there, and names elsewhere.
@@ -431,6 +490,7 @@ struct Parser {
         bool pub = accept("pub");
         next();
         std::string name = ident("a class name");
+        std::vector<std::string> tparams = type_params();
         Named parent;
         if (accept(":")) {
             parent.pos = pos();
@@ -439,13 +499,28 @@ struct Parser {
                 fail("C♭ has one kind of parent, so it takes just a name", pos());
             parent.path.push_back(ident("the name of a class"));
             while (accept(".")) parent.path.push_back(ident());
-            if (at(",")) fail("a class has one parent", pos(), "more can follow `like`, which isn't built yet (DESIGN.md section 21)");
+            if (at(",")) {
+                std::string path;
+                for (auto& w : parent.path) path += (path.empty() ? "" : ".") + w;
+                fail("a class has one parent", pos(), cat("it can be `like` more: `class ", name, " : ", path, " like ...`"));
+            }
         }
-        if (peek().kind == Token::Id && peek().text == "like") fail("`like` isn't built yet", pos(), "DESIGN.md section 21 has the plan");
+        std::vector<Named> likes;
+        if (word("like")) {
+            next();
+            do {
+                Named n{{}, pos()};
+                n.path.push_back(ident("the name of a class"));
+                while (accept(".")) n.path.push_back(ident());
+                likes.push_back(std::move(n));
+            } while (accept(","));
+        }
         expect("{");
         Decl* d = decl(Decl::Class, p, pub);
         d->name = name;
+        d->tparams = tparams;
         d->parent_name = std::move(parent);
+        d->like_names = std::move(likes);
         auto function = [&](const std::string& fname, Pos mpos, const std::string& access) {
             Decl* f = decl(Decl::Fn, mpos, true);
             f->has_recv = true;
@@ -458,10 +533,27 @@ struct Parser {
         while (!accept("}")) {
             Pos mpos = pos();
             std::string mine;
-            FieldInfo::How how = FieldInfo::Plain;
             std::vector<Named> may;
             std::string virt;
+            bool prop = false, constant = false, immutable = false, final = false;
+            bool loose = false;                        // `mutable` without brackets
             if (peek().kind == Token::End) fail("this class is never closed", p);
+            bool cloner = peek().kind == Token::Id && peek().text == "clone" && peek(1).kind == Token::Op && peek(1).text == "(";
+            if (cloner) {
+                next();
+                if (d->cloner) fail(cat("class `", name, "` has two `clone(from)`"), mpos);
+                expect("(");
+                Pos vpos = pos();
+                std::string source = ident("a name for the object that is copied");
+                expect(")", "`clone(from) { ... }` runs on the new object, and `from` is the one that was copied");
+                Node* type_name = node(K::TName, vpos);
+                type_name->names = {name};
+                Decl* f = d->cloner = function("clone.from", mpos, "private");
+                f->params.push_back(Param{"self", nullptr, mpos});
+                f->params.push_back(Param{source, node(K::TConst, vpos, type_name), vpos});
+                f->body = block();
+                continue;
+            }
             if (peek().kind == Token::Id && peek().text == "friend" && !colon_next()) {
                 next();
                 names("friend", ";", d->friends);
@@ -469,38 +561,77 @@ struct Parser {
             }
             while (peek().kind == Token::Id || peek().kind == Token::Keyword) {      // `public`, and `const` or the like, in any order
                 const std::string& w = peek().text;
+                bool word_next = peek(1).kind == Token::Id || peek(1).kind == Token::Keyword;
                 if ((w == "public" || w == "protected" || w == "private") && mine.empty()) {
                     mine = next().text;
-                    if (how == FieldInfo::Plain && at(":")) break;
+                    if (at(":") && !(constant || immutable || !may.empty() || loose || final || prop)) break;
+                } else if (w == "property" && !prop && (peek(1).kind == Token::Id || (peek(1).kind == Token::Keyword && peek(1).text == "const"))) {
+                    next();
+                    prop = true;
                 } else if ((w == "virtual" || w == "override") && virt.empty() && !colon_next()) {
                     virt = next().text;
-                } else if (how != FieldInfo::Plain) {
-                    break;
-                } else if (accept("const")) {
-                    how = FieldInfo::Const;
-                } else if (w == "immutable" && peek(1).kind == Token::Id) {
+                } else if (w == "const" && !constant) {
+                    if (prop) fail("a property isn't `const`", pos(), "one that can't be changed is `immutable`, or has no `set`");
                     next();
-                    how = FieldInfo::Immutable;
-                } else if (w == "mutable" && !colon_next()) {
+                    constant = true;
+                } else if (w == "immutable" && !immutable && word_next) {
                     next();
-                    expect("(", "a plain field can always change; `mutable(Name) x: T` says who else may change one that others can only read");
-                    how = FieldInfo::Immutable;
+                    immutable = true;
+                } else if (w == "final" && !final && (word_next || (peek(1).kind == Token::Op && peek(1).text == "~"))) {
+                    next();
+                    final = true;
+                } else if (w == "mutable" && may.empty() && peek(1).kind == Token::Op && peek(1).text == "(") {
+                    next();
+                    next();
                     names("mutable", ")", may);
+                } else if (w == "mutable" && !loose && word_next) {
+                    next();
+                    loose = true;
                 } else {
                     break;
                 }
             }
-            if (!mine.empty() && how == FieldInfo::Plain && virt.empty() && accept(":")) { access = mine; continue; }
+            FieldInfo::How how = constant ? FieldInfo::Const : immutable || !may.empty() ? FieldInfo::Immutable : FieldInfo::Plain;
+            bool fieldish = immutable || !may.empty() || loose;
+            if (!mine.empty() && !(constant || fieldish || final || !virt.empty() || prop) && accept(":")) { access = mine; continue; }
             bool said = !mine.empty();
             if (!said) mine = access;
             if (!virt.empty() && at("~")) fail("a destructor is always virtual, so it needs no word for it", mpos);
-            if (!virt.empty() && (how != FieldInfo::Plain || !at("fn"))) fail(cat("`", virt, "` is for functions"), mpos);
-            if (peek().kind == Token::Id && peek().text == "property" && !colon_next())
-                fail("`property` isn't built yet", pos(), "DESIGN.md section 21 has the plan");
-            if (how == FieldInfo::Plain && accept("fn")) {
+            if ((constant || final) && at("~")) fail(cat("a destructor can't be `", constant ? "const" : "final", "`"), mpos);
+            if (!virt.empty() && !at("fn")) fail(cat("`", virt, "` is for functions"), mpos);
+            if (fieldish && at("fn"))
+                fail(cat("`", immutable ? "immutable" : "mutable", "` is for fields"), mpos, "a function that changes nothing of its object is a `const fn`");
+            if (prop && constant) fail("a property isn't `const`", mpos, "one that can't be changed is `immutable`, or has no `set`");
+            if (prop && loose) fail("a property isn't `mutable` by itself", mpos, "the field that it names can be");
+            if (constant && fieldish) fail(cat("a `const` field never changes, so it can't be `", immutable ? "immutable" : "mutable", "` too"), mpos);
+            if (final && at("fn") && virt != "override")
+                fail(!virt.empty() ? "a function can't be `virtual` and `final`: one lets children replace it, and the other doesn't"
+                     : "this function isn't virtual, so no child can replace it, and `final` adds nothing", mpos,
+                     "`final override fn` replaces a parent's function, and is the last to do so");
+            if (final && !at("fn")) {
+                if (constant) fail("a `const` field never changes, so `final` adds nothing", mpos);
+                if (how == FieldInfo::Plain)
+                    fail("everyone who can use this may change it, so it can't be `final`", mpos, "`final immutable` is for what only the class itself changes");
+                if (mine == "private") fail("this is private, so children can't use it at all, and `final` adds nothing", mpos);
+            }
+            if (prop) {
+                d->properties.emplace_back();
+                Prop& q = d->properties.back();
+                q.pos = q.info.pos = mpos;
+                q.info.access = mine;
+                q.info.how = how;
+                q.info.final = final;
+                q.info.may = std::move(may);
+                property(q, function);
+                continue;
+            }
+            if (accept("fn")) {
                 Decl* f = function(ident("a function name"), mpos, mine);
+                f->tparams = type_params();
                 params(f);
                 f->said = said;
+                f->promise = constant;
+                f->final = final;
                 f->virt = virt.empty() ? Decl::NotVirtual : virt == "virtual" ? Decl::Virtual : Decl::Override;
                 if (accept("->")) f->ret = type();
                 if (at("=") || (at(";") && f->virt != Decl::Virtual))
@@ -508,7 +639,7 @@ struct Parser {
                 if (!accept(";")) f->body = block();
                 continue;
             }
-            if (how == FieldInfo::Plain && accept("~")) {
+            if (how == FieldInfo::Plain && !loose && accept("~")) {
                 if (ident("the name of the class") != name) fail(cat("a destructor has the name of its class: `~", name, "()`"), mpos);
                 if (d->end) fail(cat("class `", name, "` has two destructors"), mpos);
                 expect("(");
@@ -519,18 +650,73 @@ struct Parser {
                 continue;
             }
             Pos fpos = pos();
+            if (peek().text == "clone" && peek(1).kind == Token::Op && peek(1).text == "(")
+                fail("`clone(from)` takes no other words: whoever has the object can clone it", mpos);
             std::string fname = ident("a field, a function or `}`");
             expect(":");
             Node* t = type();
             d->params.push_back(Param{fname, t, fpos});
             FieldInfo info;
             info.how = how;
+            info.final = final;
+            info.loose = loose;
             info.access = mine;
             info.may = std::move(may);
+            info.pos = fpos;
             if (accept("=")) info.init = expr();
             d->info.push_back(std::move(info));
             if (!accept(",") && !accept(";") && !at("}")) expect(",");
         }
+    }
+
+    template <class F> void property(Prop& q, F function)
+    {
+        q.path.push_back(ident("a name for the property"));
+        while (accept(".")) q.path.push_back(ident());
+        std::string name;
+        for (auto& w : q.path) name += (name.empty() ? "" : ".") + w;
+        q.tpos = q.pos;
+        if (accept("=")) {
+            q.tpos = pos();
+            q.target = ident("the field that it names");
+            if (!accept(",")) expect(";", "a property names one field, or has a `get`: `property x: f64 { get { return ...; } }`");
+            return;
+        }
+        if (q.path.size() == 1) {
+            expect(":", "a property names a field, as in `property x = y;`, or has a type and a `get`");
+            q.type = type();
+        } else if (at(":")) {
+            fail(cat("the type of `", name, "` is known already"), pos(), "so it needs none here");
+        }
+        expect("{");
+        while (!accept("}")) {
+            Pos fpos = pos();
+            bool promise = accept("const");            // `const get` promises what a `const fn` does
+            const Token t = peek();
+            if (promise && t.text == "set") fail("a `set` is there to change something, so it can't be `const`", fpos);
+            if (t.kind != Token::Id || (t.text != "get" && t.text != "set"))
+                fail(cat("expected `get`, `set` or `}`, found ", describe(t)), fpos, "as in `get { return self.x; } set(v) { self.x = v; }`");
+            next();
+            bool get = t.text == "get";
+            if (get ? q.get : q.set) fail(cat("this property has two `", t.text, "`"), fpos);
+            Node* given = node(K::TProp, fpos);
+            given->prop = &q;
+            std::vector<Param> params = {Param{"self", nullptr, fpos}};
+            if (!get) {
+                expect("(", "`set` names the new value: `set(v) { ... }`");
+                Pos vpos = pos();
+                params.push_back(Param{ident("a name for the new value"), given, vpos});
+                expect(")");
+            }
+            Decl* f = function(name + "." + t.text, fpos, q.info.access);
+            f->params = std::move(params);
+            f->promise = promise;
+            if (get) f->ret = given;
+            f->body = block();
+            (get ? q.get : q.set) = f;
+        }
+        if (!q.get) fail("a property needs a `get`", q.pos, "what can be set can be read");
+        if (!accept(",")) accept(";");
     }
 
     Decl* decl(Decl::Kind kind, Pos p, bool pub)
@@ -566,10 +752,14 @@ struct Parser {
         if (accept("fn")) {
             Decl* d = decl(Decl::Fn, p, pub);
             d->name = ident("a function name");
+            Pos tpos = pos();
+            d->tparams = type_params();
+            if (!d->tparams.empty() && at(".")) fail(cat("the types of `", d->name, "` are known in its functions"), tpos, cat("write `fn ", d->name, ".name(...)`"));
             if (accept(".")) {
                 d->has_recv = true;
                 d->recv = d->name;
                 d->name = ident("a method name");
+                d->tparams = type_params();
             }
             params(d);
             if (accept("->")) d->ret = type();
@@ -579,6 +769,7 @@ struct Parser {
         if (accept("struct")) {
             Decl* d = decl(Decl::Struct, p, pub);
             d->name = ident("a struct name");
+            d->tparams = type_params();
             expect("{");
             comma_list("}", [&] { d->params.push_back(field()); });
             return;
@@ -586,6 +777,7 @@ struct Parser {
         if (accept("enum")) {
             Decl* d = decl(Decl::Enum, p, pub);
             d->name = ident("an enum name");
+            d->tparams = type_params();
             expect("{");
             comma_list("}", [&] {
                 Variant v;
@@ -656,6 +848,10 @@ struct Parser {
         guard.check(p);
         if (accept("*")) return node(K::TPtr, p, base_type());
         if (accept("?")) return node(K::TOpt, p, base_type());
+        if (accept("const")) {
+            if (at("?")) fail("`const` goes after the `?`", p, "e.g. `?const Name`");
+            return node(K::TConst, p, base_type());
+        }
         if (accept("[")) {
             if (accept("]")) return node(K::TSlice, p, base_type());
             Token t = next();
@@ -677,6 +873,12 @@ struct Parser {
         while (at(".") && peek(1).kind == Token::Id) {
             next();
             n->names.push_back(ident());
+        }
+        static const std::set<std::string> plain = {"i8", "i16", "i32", "i64", "isize", "u8", "u16", "u32", "u64", "usize", "f32", "f64",
+                                                    "bool", "void", "str", "int", "long", "rawptr"};
+        if (at("<") && !(n->names.size() == 1 && plain.count(n->names[0]))) {        // `x as i64 < y` compares
+            n->kind = K::TInst;
+            type_args(n->list);
         }
         return n;
     }
@@ -707,8 +909,14 @@ struct Parser {
         if (h != hints.end() && (n.kind == Token::Id || n.kind == Token::Keyword
                                  || (n.kind == Token::Op && (n.text == "(" || n.text == "{"))))
             fail(cat("`", t.text, "` isn't part of C♭"), t.pos, h->second);
+        bool array = n.kind == Token::Op && n.text == "[" && peek(2).kind == Token::Op && peek(2).text == "]";
+        if (t.text == "delete" && (n.kind == Token::Id || array)) {
+            size_t k = array ? 3 : 1;                                // `delete x;` or `delete[] x;`: then the hint can say which
+            bool simple = peek(k).kind == Token::Id && peek(k + 1).kind == Token::Op && peek(k + 1).text == ";";
+            fail("C♭ has no `delete`", t.pos, cat("use `free(", simple ? peek(k).text : "p", ")`, or let it go out of scope"));
+        }
         static const std::set<std::string> c_types = {"int", "char", "void", "long", "double", "float"};
-        if ((n.kind == Token::Id && t.text != "new") || (n.kind == Token::Op && n.text == "*" && peek(2).kind == Token::Id && c_types.count(t.text)))
+        if ((n.kind == Token::Id && t.text != "new" && t.text != "unmanaged") || (n.kind == Token::Op && n.text == "*" && peek(2).kind == Token::Id && c_types.count(t.text)))
             fail("this looks like a C declaration", t.pos,
                  "C♭ declares variables as `let name: type = value;` (or `var` to allow changes)");
     }
@@ -752,8 +960,7 @@ struct Parser {
             expect(";");
             return d;
         }
-        if (at("foreach"))
-            fail("`foreach` is reserved, but its form isn't decided yet", p, "for now write `for x in xs { ... }`");
+        if (accept("foreach")) return foreach_stmt(p);
         if (accept("match")) return match_stmt(p);
         if (accept("defer")) {
             Node* body = stmt();
@@ -832,6 +1039,28 @@ struct Parser {
         if (accept("..")) f->c = expr(true);
         f->b = block();
         if (f->c && !f->name2.empty()) fail("a range loop has one variable: `for i in lo..hi`", p);
+        return f;
+    }
+
+    // As in C#: `foreach (var x in xs) { }`, or with a type in place of `var`.
+    Node* foreach_stmt(Pos p)
+    {
+        const char* form = "write `foreach (var x in xs) { ... }`, or a type in place of `var`";
+        Node* f = node(K::For, p);
+        expect("(", form);
+        if (!accept("var")) {
+            const Token& n = peek(1);
+            if (at("let") || (peek().kind == Token::Id && ((n.kind == Token::Keyword && n.text == "in") || (n.kind == Token::Op && n.text == ","))))
+                fail("`foreach` needs `var` or a type before its variable", pos(), form);
+            f->list.push_back(type());
+        }
+        f->name = ident("a loop variable");
+        if (at(",")) fail("`foreach` has one variable", pos(), "for the index as well, write `for i, x in xs { ... }`");
+        expect("in");
+        f->a = expr();
+        if (at("..")) fail("`foreach` goes through the elements of something", pos(), "for a range of numbers write `for i in 0..n { ... }`");
+        expect(")");
+        f->b = block();
         return f;
     }
 
@@ -956,7 +1185,7 @@ struct Parser {
             if (peek().kind != Token::Op) return e;
             Pos p = pos();
             if (accept("(")) {
-                bool typed = e->kind == K::Name && (e->name == "alloc" || e->name == "sizeof");
+                bool typed = e->kind == K::Name && (e->name == "alloc" || e->name == "sizeof" || e->name == "reinterpret");
                 Node* c = node(K::Call, p, e);
                 comma_list(")", [&] {
                     Node* a = typed && c->list.empty() ? type() : expr();
@@ -981,7 +1210,12 @@ struct Parser {
                 fail("C♭ has no `?:` operator; use if/else, or `catch` to unwrap an error union", p);
             } else if (at("->")) {
                 fail("C♭ has no `->`; `.` reaches through pointers by itself", p);
-            } else if (at("{") && !no_struct && is_path(e)) {
+            } else if (at("<") && (is_path(e) || e->kind == K::Field)) {
+                std::vector<Node*> args;
+                if (!try_type_args(args)) return e;
+                e = node(K::Inst, e->pos, e);
+                e->list = std::move(args);
+            } else if (at("{") && !no_struct && (is_path(e) || (e->kind == K::Inst && is_path(e->a)))) {
                 e = literal(K::StructLit, e->pos, e);
             } else {
                 no_increments();
@@ -1016,7 +1250,19 @@ struct Parser {
                 path = node(K::Field, pos(), path);
                 path->name = ident();
             }
+            if (at("<")) {
+                path = node(K::Inst, path->pos, path);
+                type_args(path->list);
+            }
             return literal(K::New, p, path);
+        }
+        if (t.kind == Token::Id && t.text == "unmanaged" && peek().kind == Token::Id) {
+            if (peek().text != "alloc" || peek(1).kind != Token::Op || peek(1).text != "(")
+                fail("`unmanaged` goes before `alloc`", p, "e.g. `unmanaged alloc(u8, 64)`");
+            n = node(K::Name, pos());
+            n->name = next().text;
+            n->flag = true;
+            return n;
         }
         switch (t.kind) {
         case Token::Int: case Token::Char:

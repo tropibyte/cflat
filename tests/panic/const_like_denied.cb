@@ -1,0 +1,5 @@
+// expect-panic: access denied
+class Box { public: mutable looks: i32 = 0 }
+class Crate like Box { public: looks: i32 = 0 }
+fn look(b: const Box) { b.looks += 1; }
+fn main() { let b = new Box{}; look(b); println("{}", b.looks); look(new Crate{}); }

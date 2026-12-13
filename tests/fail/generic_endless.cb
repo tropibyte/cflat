@@ -1,0 +1,3 @@
+// expect-error: `f` needs itself with ever bigger types, without end
+fn f<T>(a: T, n: i32) { if n > 0 { f([a], n - 1); } }
+fn main() { f(1, 3); }

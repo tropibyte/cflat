@@ -1,0 +1,2 @@
+// expect-error: C♭ has no pointer indexing or pointer arithmetic
+fn main() { let p = malloc(4); println("{}", p[0]); }

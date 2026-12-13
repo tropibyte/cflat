@@ -1,0 +1,4 @@
+// expect-error: `free` would end the object, and a const Page can only be read
+class Page { }
+fn f(p: const Page) { free(p as rawptr); }
+fn main() { }

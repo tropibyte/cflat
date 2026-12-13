@@ -1,0 +1,4 @@
+// expect-error: access denied: `number` is final in class `Account`, so its children can't change it
+class Account { public: final immutable number: i32 = 0 }
+class Savings : Account { public fn f(self) { let p = &self.number; *p = 1; } }
+fn main() { }

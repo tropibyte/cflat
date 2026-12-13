@@ -1,0 +1,5 @@
+// expect-error: can't cast Page to Sub
+class Page { public n: i32 = 0 }
+class Sub : Page { }
+fn f(p: Page) { let o = p as Sub; }
+fn main() { }

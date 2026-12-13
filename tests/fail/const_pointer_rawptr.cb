@@ -1,0 +1,3 @@
+// expect-error: can't cast const *i32 to rawptr
+fn f(p: const *i32) { let q = p as rawptr; }
+fn main() { }

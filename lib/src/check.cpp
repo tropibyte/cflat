@@ -2,14 +2,16 @@
 // here have the same names and order.
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <set>
+#include <unordered_map>
 
 #include "tree.hpp"
 
 namespace cb {
 namespace {
 
-const std::set<std::string> BUILTINS = {"print", "println", "panic", "assert", "alloc", "free", "sizeof"};
+const std::set<std::string> BUILTINS = {"print", "println", "panic", "assert", "alloc", "free", "sizeof", "reinterpret", "pin", "unpin", "malloc", "format"};
 const std::map<std::string, const char*> C_TYPE_HINTS = {
     {"char", "use u8 for bytes"}, {"short", "use i16"}, {"unsigned", "use u32"}, {"double", "use f64"},
     {"float", "use f32"}, {"size_t", "use usize"}, {"string", "use str"}, {"String", "use str"}, {"boolean", "use bool"}};
@@ -18,8 +20,8 @@ const std::map<std::string, std::string> NAME_HINTS = {
     {"null", NO_NULL},
     {"NULL", NO_NULL},
     {"printf", "use print/println; their format strings are checked at compile time"},
-    {"malloc", "use alloc(T, n), which returns a zeroed []T"},
-    {"calloc", "use alloc(T, n), which returns a zeroed []T"}};
+    {"delete", "C♭ has no `delete`; use `free(p)`, or let it go out of scope"},
+    {"calloc", "use alloc(T, n) for a []T, or malloc(n) for so many bytes; both are zeroed"}};
 
 template <class M> std::string hint(const M& m, const std::string& name)
 {
@@ -119,6 +121,28 @@ bool mentions_class(const Type* t, std::set<const Type*>& seen)
         || std::any_of(t->params.begin(), t->params.end(), [&](const Type* q) { return mentions_class(q, seen); });
 }
 
+// Does a t hold objects or slices, or lead to memory that does? Those are counted, so nobody may see that memory as something else.
+bool holds_counted(const Type* t, std::set<const Type*>& seen)
+{
+    if (t->is_view() || t->is_class()) return true;
+    if (!seen.insert(t).second) return false;
+    auto any = [&](const std::vector<TypedField>& fs) {
+        return std::any_of(fs.begin(), fs.end(), [&](const TypedField& f) { return holds_counted(f.ty, seen); });
+    };
+    if (t->is(T::Named))
+        return any(t->decl->rfields) || std::any_of(t->decl->rvariants.begin(), t->decl->rvariants.end(),
+                                                    [&](const TypedVariant& v) { return any(v.fields); });
+    return (t->elem && holds_counted(t->elem, seen)) || (t->err && holds_counted(t->err, seen))
+        || std::any_of(t->params.begin(), t->params.end(), [&](const Type* q) { return holds_counted(q, seen); });
+}
+bool holds_counted(const Type* t)
+{
+    std::set<const Type*> seen;
+    return holds_counted(t, seen);
+}
+
+bool refers(const Type* t) { return t->is_class() || t->is(T::Slice) || t->is(T::Ptr); }        // what `const` can be said of
+
 bool is_type(const Decl* d) { return d->kind == Decl::Struct || d->kind == Decl::Enum || d->kind == Decl::Class; }
 
 // Calls f for every syntax node in n.
@@ -155,16 +179,18 @@ struct Checker {
     std::vector<std::map<std::string, Local*>> scopes;
     std::set<Local*> known;                        // the locals of a ?*T or ?fn type that are not nullptr here (SPEC N-3)
     std::set<std::string> never_known;             // locals that something else than an assignment here can change
-    const Type *VOID, *BOOL, *STR, *I32, *I64, *U8, *U16, *U64, *USIZE, *F32, *F64, *UINT, *UFLOAT, *NULLT;
+    const Type *VOID, *BOOL, *STR, *I32, *I64, *U8, *U16, *U64, *USIZE, *F32, *F64, *UINT, *UFLOAT, *NULLT, *RAW;
 
     Checker(Program& prog, Loader& l, const StackGuard& g) : p(prog), loader(l), guard(g)
     {
         VOID = prim(T::Void), BOOL = prim(T::Bool), STR = prim(T::Str), I32 = prim(T::I32), I64 = prim(T::I64);
         U8 = prim(T::U8), U16 = prim(T::U16), U64 = prim(T::U64), USIZE = prim(T::Usize), F32 = prim(T::F32);
         F64 = prim(T::F64), UINT = prim(T::IntLiteral), UFLOAT = prim(T::FloatLiteral), NULLT = prim(T::NullLiteral);
+        RAW = p.types.raw();
     }
 
     const Type* prim(T t) { return p.types.prim(t); }
+    const Type* just_read() { return p.types.slice(VOID, true); }        // what is expected of a slice that is only looked at
     [[noreturn]] void err(std::string msg, Pos pos = Pos(), std::string note = "")
     {
         throw CompileError{std::move(msg), pos, std::move(note)};
@@ -242,8 +268,24 @@ struct Checker {
         register_items();
         for (auto& m : p.modules)
             for (auto& it : m->items) if (it->kind == Decl::Fn && it->body) function(it.get());
+        while (!queue.empty()) {
+            Decl* f = queue.front();
+            queue.pop_front();
+            told(f, [&] { function(f); });
+        }
+        for (auto& it : extra) {
+            Module* m = it->mod;
+            m->items.push_back(std::move(it));
+        }
+        taken_over();
+        only_read();
+        if (const Decl* f = find(p.entry->scope, "main")) if (!f->tparams.empty()) err("`main` can't be generic", f->pos);
         if (need_main) check_main(p.entry);
         check_sizes();
+        for (auto& x : made) {
+            p.functions.push_back(x.second);
+            x.second.decl->mod->items.push_back(std::move(x.first));
+        }
     }
 
     std::string module_name(const std::string& path, Pos from)
@@ -300,9 +342,11 @@ struct Checker {
                 Decl* it = owned.get();
                 if (it->kind == Decl::Import) continue;
                 it->mod = m.get();
+                if (it->kind == Decl::Class && m->unmanaged)
+                    err("an `unmanaged` file can't have classes", it->pos, "objects are counted; use a `struct`, or put the class in another file");
                 if (it->kind == Decl::Fn && it->has_recv) continue;
                 if (BUILTINS.count(it->name)) err(cat("`", it->name, "` is a builtin and can't be redefined"), it->pos);
-                if (p.types.prim(it->name) || alias(it->name))
+                if (p.types.prim(it->name) || alias(it->name) || it->name == "rawptr")
                     err(cat("`", it->name, "` is a builtin type and can't be redefined"), it->pos);
                 auto prev = m->scope.find(it->name);
                 if (prev != m->scope.end())
@@ -312,40 +356,31 @@ struct Checker {
                     err(cat("`", it->name, "` clashes with the imported module of the same name"), it->pos);
                 m->scope[it->name] = it;
             }
+        std::vector<Decl*> methods;
+        for (auto& m : p.modules) set_aside(m.get(), methods);
         std::vector<Decl*> classes;
         for (auto& m : p.modules) for (auto& it : m->items) if (it->kind == Decl::Class) classes.push_back(it.get());
-        parents(classes);
+        std::vector<Decl*> order = classes;
+        kinds(order);
         for (auto& m : p.modules) {
             mod = m.get();
             for (auto& it : m->items) {
-                if (it->kind == Decl::Struct || it->kind == Decl::Class) {
-                    it->rfields = typed_fields(it->params);
-                    it->trusted = friends(it->friends);
-                    for (auto& i : it->info) {
-                        i.trusted = friends(i.may);
-                        i.owner = it.get();
-                    }
-                } else if (it->kind == Decl::Enum) {
-                    std::set<std::string> seen;
-                    it->unit_only = true;
-                    for (auto& v : it->variants) {
-                        if (!seen.insert(v.name).second) err(cat("variant `", v.name, "` appears twice"), v.pos);
-                        it->rvariants.push_back(TypedVariant{v.name, typed_fields(v.fields)});
-                        if (!v.fields.empty()) it->unit_only = false;
-                    }
-                }
+                content(it.get());
             }
         }
-        std::stable_sort(classes.begin(), classes.end(), [](const Decl* a, const Decl* b) { return a->line.size() < b->line.size(); });
-        for (Decl* d : classes) {                      // parents first
-            const Decl* q = d->parent;
-            if (!q) continue;
-            for (auto& f : d->params)
-                if (const TypedField* old = q->field(f.name))
-                    err(cat("`", q->info[size_t(old - q->rfields.data())].owner->name, "`, which `", d->name, "` comes from, already has a field `",
-                            f.name, "`"), f.pos);
-            d->rfields.insert(d->rfields.begin(), q->rfields.begin(), q->rfields.end());
-            d->info.insert(d->info.begin(), q->info.begin(), q->info.end());
+        for (Decl* d : order) {
+            if (const Decl* q = d->parent) {
+                for (auto& f : d->params) {
+                    if (const TypedField* old = q->field(f.name))
+                        err(cat("`", q->info[size_t(old - q->rfields.data())].owner->name, "`, which `", d->name, "` comes from, already has a field `",
+                                f.name, "`"), f.pos);
+                    if (q->props.count(f.name))
+                        err(cat("`", q->props.at(f.name)->info.owner->name, "`, which `", d->name, "` comes from, already has a property `", f.name, "`"), f.pos);
+                }
+                d->rfields.insert(d->rfields.begin(), q->rfields.begin(), q->rfields.end());
+                d->info.insert(d->info.begin(), q->info.begin(), q->info.end());
+            }
+            properties(d);
         }
         for (auto& m : p.modules) {
             mod = m.get();
@@ -356,13 +391,365 @@ struct Checker {
                     in_extern = false;
                 }
         }
-        for (Decl* d : classes) virtuals(d);
+        for (Decl* f : methods) {
+            mod = f->mod;
+            generic_method(f);
+        }
+        for (Decl* d : order) virtuals(d);
         for (auto& m : p.modules)
             for (auto& it : m->items) {
                 if (it->kind == Decl::Global) ensure_global(it.get());
                 else if (it->kind == Decl::Extern) p.setup.push_back(it.get());
                 else if (it->kind == Decl::Class) defaults(it.get());
             }
+        registered = true;
+        for (auto& x : unfinished) finish(x.first, x.second);
+    }
+
+    // The types of what is in a struct, enum or class, and whom it trusts.
+    void content(Decl* it)
+    {
+        if (it->kind == Decl::Struct || it->kind == Decl::Class) {
+            it->rfields = typed_fields(it->params);
+            it->trusted = friends(it->friends);
+            for (auto& i : it->info) {
+                i.trusted = friends(i.may);
+                i.owner = it;
+            }
+        } else if (it->kind == Decl::Enum) {
+            std::set<std::string> seen;
+            it->unit_only = true;
+            for (auto& v : it->variants) {
+                if (!seen.insert(v.name).second) err(cat("variant `", v.name, "` appears twice"), v.pos);
+                it->rvariants.push_back(TypedVariant{v.name, typed_fields(v.fields)});
+                if (!v.fields.empty()) it->unit_only = false;
+            }
+        }
+    }
+
+    // ========================================================================
+    // Generics: each use with other types is a declaration of its own, checked as if it had been written like that
+    // ========================================================================
+    using Env = std::map<std::string, const Type*>;
+    const Env no_env;
+    const Env* env = &no_env;                          // in a generic: the name of each of its types, and what it is here
+    std::map<std::pair<const Decl*, std::vector<const Type*>>, Decl*> instances;
+    std::vector<std::unique_ptr<Decl>> extra;          // these, in the order they were made, with their functions
+    std::deque<Decl*> queue;                           // the functions of theirs that are still to be checked
+    std::vector<std::pair<Decl*, std::vector<Decl*>>> unfinished;      // the ones that are waiting until everything is registered
+    bool registered = false;
+
+    // Takes the generics out of the module's items. Their functions go with them. `methods`: the generic functions of types that aren't.
+    void set_aside(Module* m, std::vector<Decl*>& methods)
+    {
+        std::map<std::string, Decl*> types;
+        for (auto& it : m->items) if (is_type(it.get()) && !it->tparams.empty()) types[it->name] = it.get();
+        for (auto& it : m->items)
+            if (is_type(it.get()) && !it->tparams.empty() && it->kind == Decl::Class && (!it->parent_name.path.empty() || !it->like_names.empty()))
+                err("a generic class can't have a parent or be like another class", it->pos, "a field of that class can do it");
+        std::vector<std::unique_ptr<Decl>> items = std::move(m->items);
+        m->items.clear();
+        for (auto& it : items) {
+            Decl* t = it->kind == Decl::Fn && it->has_recv ? find(types, it->recv) : nullptr;
+            if (t) {
+                if (it->virt != Decl::NotVirtual) err("a generic class can't have virtual functions, because no class can come from it", it->pos);
+                if (it->access.empty() && t->kind == Decl::Class)
+                    err("the functions of a class are written inside it", it->pos, cat("move `", it->name, "` into `class ", it->recv, " { }`"));
+                t->fns.push_back(it.get());
+                m->generics.push_back(std::move(it));
+            } else if (!it->tparams.empty()) {
+                if (it->kind == Decl::Fn && it->has_recv) {
+                    if (it->virt != Decl::NotVirtual) err("a virtual function can't be generic", it->pos);
+                    methods.push_back(it.get());
+                }
+                m->generics.push_back(std::move(it));
+            } else {
+                m->items.push_back(std::move(it));
+            }
+        }
+    }
+
+    static int nesting(const Type* t)                  // how deep the types of generics are inside each other
+    {
+        if (t->is(T::Ptr) || t->is(T::Slice) || t->is(T::Array) || t->is(T::Opt)) return 1 + nesting(t->elem);
+        int n = 0;
+        if (t->is(T::Named)) {
+            for (const Type* a : t->decl->targs) n = std::max(n, nesting(a));
+            return n + 1;
+        }
+        return 0;
+    }
+    Env type_env(const Decl* d, const std::vector<const Type*>& args, Pos pos)
+    {
+        if (args.size() != d->tparams.size()) err(cat("`", d->name, "` takes ", d->tparams.size(), " type(s), got ", args.size()), pos);
+        if (has(args, VOID)) err(cat("`", d->name, "` can't be used with void"), pos);
+        if (extra.size() > 5000 || std::any_of(args.begin(), args.end(), [](const Type* a) { return nesting(a) > 20; }))
+            err(cat("`", d->name, "` needs itself with ever bigger types, without end"), pos);
+        Env out = d->env;
+        for (size_t i = 0; i < args.size(); i++) out[d->tparams[i]] = args[i];
+        return out;
+    }
+    static std::string with_types(const Decl* d, const std::vector<const Type*>& args)
+    {
+        std::string s = d->name + "<";
+        for (size_t i = 0; i < args.size(); i++) s += (i ? ", " : "") + args[i]->str();
+        return s + ">";
+    }
+    static std::string example(const Decl* d)          // `List<i32>`
+    {
+        std::string s = d->name + "<i32";
+        for (size_t i = 1; i < d->tparams.size(); i++) s += ", i32";
+        return s + ">";
+    }
+    [[noreturn]] void needs_types(const Decl* d, Pos pos) { err(cat("`", d->name, "` needs its types, as in `", example(d), "`"), pos); }
+
+    // check(), for something that was made of a generic. An error in it has to say with which types, and where they come from.
+    template <class F> void told(const Decl* d, F check)
+    {
+        try {
+            check();
+        } catch (CompileError& e) {
+            if (!e.told) {
+                std::string where = cat("in `", d->has_recv ? d->recv + "." : "", d->name, "`, which is used at ",
+                                        base_name(p.sources[size_t(d->used.file)].path), ":", d->used.line);
+                e.note = e.note.empty() ? where : e.note + "\n  note: " + where;
+                e.told = true;
+            }
+            throw;
+        }
+    }
+    struct Where { Module* mod; const Env* env; };
+    std::vector<const Type*> types_of(const std::vector<Node*>& list)
+    {
+        std::vector<const Type*> out;
+        for (Node* n : list) out.push_back(rtype(n));
+        return out;
+    }
+
+    // A generic struct, enum or class with these types.
+    Decl* instance(Decl* t, const std::vector<const Type*>& args, Pos pos)
+    {
+        guard.check(pos);
+        auto known_one = instances.find({t, args});
+        if (known_one != instances.end()) return known_one->second;
+        Env types = type_env(t, args, pos);
+        extra.push_back(std::make_unique<Decl>(*t));
+        Decl* d = extra.back().get();
+        d->name = with_types(t, args);
+        while (t->mod->scope.count(d->name)) d->name += "'";             // types of two modules can have one name
+        d->tparams.clear();
+        d->fns.clear();
+        d->origin = t;
+        d->targs = args;
+        d->used = pos;
+        instances[{t, args}] = t->mod->scope[d->name] = d;
+        types[t->name] = p.types.named(d);             // its own name, without types, is itself
+        d->env = types;
+        std::vector<std::unique_ptr<Decl>> owned;
+        std::vector<Decl*> fns;
+        std::map<const Decl*, Decl*> copies;
+        auto same = [&](const Prop* q) -> const Prop* {
+            for (size_t i = 0; i < t->properties.size(); i++) if (&t->properties[i] == q) return &d->properties[i];
+            return q;
+        };
+        auto given = [&](Node* n) {                    // the type of a property that its `get` and `set` have
+            if (!n || n->kind != K::TProp) return n;
+            p.nodes.push_back(*n);
+            p.nodes.back().prop = same(n->prop);
+            return &p.nodes.back();
+        };
+        for (const Decl* g : t->fns) {
+            owned.push_back(std::make_unique<Decl>(*g));
+            Decl* f = owned.back().get();
+            copies[g] = f;
+            f->recv = d->name;
+            f->env = types;
+            f->used = pos;
+            for (auto& q : f->params) q.node = given(q.node);
+            f->ret = given(f->ret);
+            fns.push_back(f);
+        }
+        auto copied = [&](Decl* g) { return g ? copies.at(g) : nullptr; };
+        d->end = copied(d->end);
+        d->cloner = copied(d->cloner);
+        for (auto& q : d->properties) q.get = copied(q.get), q.set = copied(q.set);
+        Where before{mod, env};
+        mod = t->mod, env = &d->env;
+        if (d->kind == Decl::Class) d->line = d->children = d->heirs = d->kinds = {d};
+        std::vector<Decl*> real;
+        told(d, [&] {
+            content(d);
+            if (d->kind == Decl::Class) properties(d);
+            for (Decl* f : fns) {
+                mod = t->mod;
+                if (f->tparams.empty()) signature(f);
+                else generic_method(f);
+            }
+            if (d->kind == Decl::Class) virtuals(d);
+        });
+        mod = before.mod, env = before.env;
+        for (auto& f : owned) {
+            if (f->tparams.empty()) {
+                real.push_back(f.get());
+                extra.push_back(std::move(f));
+            } else {
+                t->mod->generics.push_back(std::move(f));
+            }
+        }
+        if (registered) finish(d, real);
+        else unfinished.emplace_back(d, real);
+        return d;
+    }
+    void finish(Decl* d, const std::vector<Decl*>& fns)
+    {
+        if (d->kind == Decl::Class) told(d, [&] { defaults(d); });
+        for (Decl* f : fns) {                          // the others are checked if something uses them
+            f->waiting = true;
+            if (f->name.find('.') != std::string::npos || f->name == "~") need(f);
+        }
+    }
+    void need(Decl* f)
+    {
+        if (!f->waiting) return;
+        f->waiting = false;
+        queue.push_back(f);
+    }
+
+    void generic_method(Decl* f)
+    {
+        Decl* recv = find(mod->scope, f->recv);
+        if (!recv || !is_type(recv)) err(cat("`", f->recv, "` is not a struct or enum declared in this module"), f->pos, "methods live in the same module as their type");
+        if (recv->methods.count(f->name)) err(cat("`", f->recv, "` already has a method `", f->name, "`"), f->pos);
+        recv->methods[f->name] = f;
+        if (recv->kind == Decl::Class) recv->own.push_back(f);
+        if (f->params.empty() || f->params[0].name != "self") return;
+        const Node* t = f->params[0].node;
+        f->self_kind = t && t->kind == K::TPtr ? Decl::SelfPointer : Decl::SelfValue;
+        f->rfields = {TypedField{"self", p.types.named(recv, recv->kind == Decl::Class && f->promise)}};
+    }
+
+    // A generic function with these types.
+    Decl* fn_instance(Decl* g, const std::vector<const Type*>& args, Pos pos)
+    {
+        Decl*& f = instances[{g, args}];
+        if (f) return f;
+        Env types = type_env(g, args, pos);
+        extra.push_back(std::make_unique<Decl>(*g));
+        Decl* made_one = f = extra.back().get();
+        made_one->name = with_types(g, args);
+        made_one->tparams.clear();
+        made_one->rfields.clear();
+        made_one->self_kind = Decl::NoSelf;
+        made_one->env = types;
+        made_one->origin = g;
+        made_one->used = pos;
+        Where before{mod, env};
+        mod = g->mod, env = &made_one->env;
+        told(made_one, [&] { signature(made_one); });
+        mod = before.mod, env = before.env;
+        queue.push_back(made_one);
+        return made_one;
+    }
+
+    // The types for a generic function, from what it is called with. Leaves the arguments in `given`, checked.
+    std::vector<const Type*> infer(Decl* f, const std::vector<Node*>& args, Pos pos, bool bound_self, std::vector<Expr*>& given)
+    {
+        size_t skip = bound_self ? 1 : 0, want = f->params.size() - skip;
+        std::string shown = f->has_recv ? f->recv + "." + f->name : f->name;
+        if (args.size() != want) err(cat("`", shown, "` takes ", want, " argument(s), got ", args.size()), pos);
+        Env types;
+        struct Late { const Node* type; Expr* v; Pos pos; };
+        std::vector<Late> late;                        // a literal is what the others want
+        for (size_t i = 0; i < args.size(); i++) {
+            Node* pt = f->params[i + skip].node;
+            if (!pt) continue;
+            bool open_one = false;
+            auto look = [&](const Node* n) { open_one = open_one || (n->kind == K::TName && has(f->tparams, n->names[0]) && !types.count(n->names[0])); };
+            each_node(pt, guard, look);
+            if (!open_one) {
+                Env all = f->env;
+                for (auto& x : types) all[x.first] = x.second;
+                Where before{mod, env};
+                mod = f->mod, env = &all;
+                const Type* t = rtype(pt);
+                mod = before.mod, env = before.env;
+                given[i] = ex(args[i], t);
+                continue;
+            }
+            const Type* read = nullptr;                // a slice or an address that is only going to be read
+            if (pt->kind == K::TConst && args[i]->kind == K::SliceOf) read = just_read();
+            else if (pt->kind == K::TConst && args[i]->kind == K::Un && args[i]->name == "&") read = p.types.ptr(VOID, true);
+            Expr* v = given[i] = ex(args[i], read);
+            if (v->ty == UINT || v->ty == UFLOAT || v->ty == NULLT) late.push_back(Late{pt, v, args[i]->pos});
+            else match_type(f, pt, v->ty, types);
+        }
+        for (auto& x : late) if (x.v->ty != NULLT) match_type(f, x.type, concretize(x.v, x.pos)->ty, types);
+        std::vector<const Type*> out;
+        for (auto& name : f->tparams) {
+            if (!types.count(name)) err(cat("can't tell what `", name, "` is in `", shown, "`"), pos, cat("say it: `", example(f), "(...)`"));
+            out.push_back(types.at(name));
+        }
+        return out;
+    }
+    // What the types of f have to be, if n is to be a t.
+    void match_type(const Decl* f, const Node* n, const Type* t, Env& types)
+    {
+        guard.check(n->pos);
+        switch (n->kind) {
+        case K::TName: if (n->names.size() == 1 && has(f->tparams, n->names[0])) types.emplace(n->names[0], t); return;
+        case K::TConst: match_type(f, n->a, t->constant() ? p.types.plain(t) : t, types); return;
+        case K::TOpt: match_type(f, n->a, t->is(T::Opt) ? t->elem : t, types); return;
+        case K::TSlice: if (t->is(T::Slice)) match_type(f, n->a, t->elem, types); return;
+        case K::TPtr: if (t->is(T::Ptr)) match_type(f, n->a, t->elem, types); return;
+        case K::TArray: if (t->is(T::Array)) match_type(f, n->a, t->elem, types); return;
+        case K::TResult:
+            if (!t->is(T::Result)) return;
+            match_type(f, n->a, t->elem, types);
+            match_type(f, n->b, t->err, types);
+            return;
+        case K::TFn:
+            if (!t->is(T::Fn) || n->list.size() != t->params.size()) return;
+            for (size_t i = 0; i < n->list.size(); i++) match_type(f, n->list[i], t->params[i], types);
+            if (n->a) match_type(f, n->a, t->elem, types);
+            return;
+        case K::TInst: {
+            if (!t->is(T::Named) || !t->decl->origin) return;
+            Module* before = mod;
+            mod = f->mod;
+            const Decl* g = lookup_type_path(n->names, n->pos, true);
+            mod = before;
+            if (t->decl->origin == g)
+                for (size_t i = 0; i < std::min(n->list.size(), t->decl->targs.size()); i++) match_type(f, n->list[i], t->decl->targs[i], types);
+            return;
+        }
+        default: return;
+        }
+    }
+
+    // The function that is named here, if one is.
+    Decl* fn_of(Node* e)
+    {
+        Decl* d = nullptr;
+        if (e->kind == K::Name && !lookup_local(e->name)) {
+            d = find(mod->scope, e->name);
+        } else if (e->kind == K::Field) {
+            Target t = path_target(e->a);
+            if (t.module) {
+                d = find(t.module->scope, e->name);
+                if (d) check_pub(d, e->pos);
+            } else if (t.type) {
+                d = find(t.type->methods, e->name);
+                if (d) check_method(t.type, d, e->pos);
+            }
+        }
+        return d && d->kind == Decl::Fn ? d : nullptr;
+    }
+    Expr* ex_inst(Node* e)
+    {
+        Decl* d = fn_of(e->a);
+        if (!d || d->tparams.empty()) err("this isn't a generic function", e->pos);
+        std::vector<const Type*> types = types_of(e->list);
+        return fn_value(fn_instance(d, types, e->pos), e->pos);
     }
 
     static std::string join(const std::vector<std::string>& path)
@@ -372,65 +759,751 @@ struct Checker {
         return s;
     }
 
-    // Sets `parent`, `line` and `heirs` of every class.
-    void parents(const std::vector<Decl*>& classes)
+    // ========================================================================
+    // What belongs to an object (SPEC K-28 to K-36). The model is cflat/members.py, which says what each of these does.
+    // ========================================================================
+    template <class V, class E> static bool has(const V& v, const E& x) { return std::find(v.begin(), v.end(), x) != v.end(); }
+    template <class V, class E> static void add(V& v, const E& x) { if (!has(v, x)) v.push_back(x); }
+    static int open(const std::string& access) { return access == "private" ? 0 : access == "protected" ? 1 : 2; }
+    static Decl* owner(const Decl* f) { return find(f->mod->scope, f->recv); }
+    static const FieldInfo* info_of(const Decl* d, const std::string& name)       // as the class that declares it has it
+    {
+        const TypedField* f = d->field(name);
+        if (!f) return nullptr;
+        const Decl* o = d->info[size_t(f - d->rfields.data())].owner;
+        return &o->info[size_t(o->field(name) - o->rfields.data())];
+    }
+    static std::vector<Decl*> bases(const Decl* d)
+    {
+        std::vector<Decl*> out;
+        if (d->parent) out.push_back(d->parent);
+        out.insert(out.end(), d->likes.begin(), d->likes.end());
+        return out;
+    }
+    static Pos like_pos(const Decl* d, const Decl* c) { return d->like_names[size_t(std::find(d->likes.begin(), d->likes.end(), c) - d->likes.begin())].pos; }
+
+    // ---- which class is what ----
+    void kinds(std::vector<Decl*>& classes)            // and puts them in order, each after those it is made of
     {
         for (Decl* d : classes) {
-            if (d->parent_name.path.empty()) continue;
             mod = d->mod;
-            d->parent = lookup_type_path(d->parent_name.path, d->parent_name.pos);
-            if (d->parent->kind != Decl::Class)
-                err(cat("`", join(d->parent_name.path), "` is not a class, so it can't be a parent"), d->parent_name.pos);
+            if (!d->parent_name.path.empty()) {
+                d->parent = lookup_type_path(d->parent_name.path, d->parent_name.pos);
+                if (d->parent->kind != Decl::Class)
+                    err(cat("`", join(d->parent_name.path), "` is not a class, so it can't be a parent"), d->parent_name.pos);
+            }
+            for (auto& n : d->like_names) {
+                Decl* c = lookup_type_path(n.path, n.pos);
+                if (c->kind != Decl::Class) err(cat("`", join(n.path), "` is not a class, so nothing can be like it"), n.pos);
+                if (has(d->likes, c)) err(cat("`", c->name, "` is there twice"), n.pos);
+                d->likes.push_back(c);
+            }
         }
         for (Decl* d : classes) {
             d->line = {d};
             for (Decl* c = d->parent; c; c = c->parent) {
                 if (c == d) err(cat("`", d->name, "` would be its own parent"), d->pos);
-                if (std::count(d->line.begin(), d->line.end(), c)) break;        // the error is in another class
+                if (has(d->line, c)) break;            // the error is in another class
                 d->line.push_back(c);
             }
         }
-        for (Decl* d : classes) for (Decl* c : d->line) c->heirs.push_back(d);
+        std::vector<Decl*> order;
+        std::map<Decl*, int> state;
+        std::function<void(Decl*)> visit = [&](Decl* d) {
+            guard.check(d->pos);
+            if (state[d] == 2) return;
+            if (state[d] == 1) err(cat("`", d->name, "` would be like itself"), d->pos);
+            state[d] = 1;
+            for (Decl* c : bases(d)) visit(c);
+            state[d] = 2;
+            d->kinds = d->line;
+            for (Decl* c : d->likes)
+                if (has(d->line, c)) err(cat("a `", d->name, "` already is a `", c->name, "`, because it comes from it"), like_pos(d, c));
+            for (Decl* c : d->line) for (Decl* x : c->likes) for (Decl* k : x->kinds) add(d->kinds, k);
+            order.push_back(d);
+        };
+        for (Decl* d : classes) visit(d);
+        for (Decl* d : classes) {
+            for (Decl* c : d->line) c->children.push_back(d);
+            for (Decl* c : d->kinds) c->heirs.push_back(d);
+        }
+        classes = order;
     }
 
-    // Sets `slots`, and adds what a class gets from its parent to its methods.
+    // ---- properties, and answers ----
+    using Given = std::map<FieldKey, Prop*>;
+    void properties(Decl* d)
+    {
+        mod = d->mod;
+        if (d->parent) d->props = d->parent->props;
+        Given given;
+        for (Prop& q : d->properties) {
+            q.info.owner = d;
+            q.info.trusted = friends(q.info.may);
+            const std::string& name = q.path.back();
+            if (!q.target.empty()) {
+                const FieldInfo* i = info_of(d, q.target);
+                if (!i) err(cat("`", d->name, "` has no field `", q.target, "`"), q.tpos, "a property names a field, or has a `get`: `property x: f64 { get { return ...; } }`");
+                if (i->owner != d && i->access == "private") err(cat("`", q.target, "` is private in class `", i->owner->name, "`"), q.tpos);
+            }
+            if (q.path.size() == 1) {
+                const FieldInfo* i = info_of(d, name);
+                if (!i && d->props.count(name)) i = &d->props.at(name)->info;
+                if (i)
+                    err(i->owner == d ? cat("`", d->name, "` already has a field or property `", name, "`")
+                        : cat("`", i->owner->name, "`, which `", d->name, "` comes from, already has a field or property `", name, "`"), q.pos);
+                q.ty = q.target.empty() ? rtype(q.type) : d->field(q.target)->ty;
+                if (q.ty == VOID) err("a property can't be void", q.pos);
+                d->props[name] = &q;
+                continue;
+            }
+            std::vector<std::string> path(q.path.begin(), q.path.end() - 1);
+            Decl* c = lookup_type_path(path, q.pos);
+            std::string shown = c->name + "." + name;
+            if (c->kind != Decl::Class || !has(d->kinds, c))
+                err(cat("`", d->name, "` isn't like `", c->name, "`, so it doesn't answer for it"), q.pos,
+                    c->kind == Decl::Class ? cat("write `class ", d->name, " like ", c->name, "`") : "");
+            const FieldInfo* i = info_of(c, name);
+            if (!i) err(cat("class `", c->name, "` has no field `", name, "`"), q.pos, c->props.count(name) ? "it is a property, which works by itself" : "");
+            Decl* o = i->owner;
+            if (has(d->line, o))
+                err(cat("`", shown, "` is a field that `", d->name, "` has itself", o != d ? ", from `" + o->name + "`" : ""), q.pos);
+            if (d->parent && has(d->parent->kinds, o))
+                err(cat("`", d->parent->name, "`, which `", d->name, "` comes from, already answers for `", shown, "`"), q.pos);
+            if (given.count({o, name})) err(cat("`", shown, "` is answered twice"), q.pos);
+            q.ty = c->field(name)->ty;
+            if (!q.target.empty() && d->field(q.target)->ty != q.ty)
+                err(cat("`", shown, "` is a ", q.ty->str(), ", and `", q.target, "` a ", d->field(q.target)->ty->str()), q.tpos);
+            given[{o, name}] = &q;
+        }
+        if (d->parent) d->answers = d->parent->answers;
+        for (Decl* c : d->likes)
+            for (Decl* o : c->kinds) {
+                if (has(d->line, o) || (d->parent && has(d->parent->kinds, o))) continue;
+                for (size_t i = 0; i < o->rfields.size(); i++) if (o->info[i].owner == o) answer(d, o, o->rfields[i].name, given, c);
+            }
+    }
+
+    static Ans field_answer(const FieldInfo* i, const std::string& name) { return Ans{{i->owner, name}, nullptr, nullptr, {i}, i}; }
+    static Ans prop_answer(const Prop* q)
+    {
+        if (q->target.empty()) return Ans{{nullptr, ""}, q->get, q->set, {&q->info}, &q->info};
+        const FieldInfo* i = info_of(q->info.owner, q->target);
+        return Ans{{i->owner, q->target}, nullptr, nullptr, {&q->info, i}, &q->info};
+    }
+
+    Ans answer(Decl* d, Decl* o, const std::string& name, const Given& given, Decl* c)
+    {
+        guard.check(d->pos);
+        auto known_answer = d->answers.find({o, name});
+        if (known_answer != d->answers.end()) return known_answer->second;
+        const Type* ty = o->field(name)->ty;
+        std::string shown = o->name + "." + name;
+        Ans a;
+        auto g = given.find({o, name});
+        if (g != given.end()) {
+            a = prop_answer(g->second);
+        } else {
+            std::vector<Ans> via;                      // a class that it is like can be like o too, and has an answer
+            for (Decl* b : d->likes) {
+                if (!has(b->kinds, o) || has(b->line, o)) continue;
+                Ans x = b->answers.at({o, name});
+                if (x.field.first && !has(d->line, x.field.first)) {
+                    Ans y = answer(d, x.field.first, x.field.second, given, b);
+                    y.rules.insert(y.rules.end(), x.rules.begin(), x.rules.end());
+                    y.seen = x.seen;
+                    x = y;
+                }
+                if (std::none_of(via.begin(), via.end(), [&](const Ans& y) { return x.same(y); })) via.push_back(x);
+            }
+            if (via.size() > 1) err(cat("`", d->name, "` has two answers for `", shown, "`"), like_pos(d, c), cat("say which: `property ", shown, " = ...;`"));
+            const FieldInfo* mine = info_of(d, name);
+            const Prop* prop = !mine && d->props.count(name) ? d->props.at(name) : nullptr;
+            if (prop) mine = &prop->info;
+            if (!via.empty()) {
+                a = via[0];
+            } else if (!mine) {
+                err(cat("`", d->name, "` is like `", c->name, "`, and has nothing for `", shown, "`, which is a ", ty->str()), like_pos(d, c),
+                    cat("add a field `", name, ": ", ty->str(), "`, or say what answers: `property ", shown, " = ...;`"));
+            } else {
+                const Type* t = prop ? prop->ty : d->field(name)->ty;
+                if (t != ty)
+                    err(cat("`", name, "` is a ", t->str(), " in `", d->name, "` and a ", ty->str(), " in `", o->name, "`, so it can't answer for that"), like_pos(d, c),
+                        cat("say what does: `property ", shown, " = ...;`"));
+                const std::string& theirs = info_of(o, name)->access;
+                if (open(mine->access) < open(theirs))
+                    err(cat("`", name, "` is ", mine->access, " in `", d->name, "` and ", theirs, " in `", o->name, "`"), like_pos(d, c),
+                        cat("if it may be read as `", shown, "`, say so: `property ", shown, " = ", name, ";`"));
+                a = prop ? prop_answer(prop) : field_answer(mine, name);
+            }
+        }
+        return d->answers[{o, name}] = a;
+    }
+
+    // ---- functions ----
+    static std::vector<Decl*> nearest(const std::vector<Decl*>& fs)      // those that no other one replaces
+    {
+        std::vector<Decl*> out;
+        for (Decl* f : fs)
+            if (std::none_of(fs.begin(), fs.end(), [&](Decl* g) { return g != f && has(owner(g)->kinds, owner(f)); })) out.push_back(f);
+        return out;
+    }
+    void new_slot(Decl* f)
+    {
+        f->slot = p.roots.size();
+        f->root = f;
+        f->roots = {f};
+        p.roots.push_back(f);
+    }
+    static std::string listed(const std::vector<Decl*>& ds, bool recv)
+    {
+        std::string s;
+        for (const Decl* d : ds) s += cat(s.empty() ? "`" : " and `", recv ? d->recv : d->name, "`");
+        return s;
+    }
+
     void virtuals(Decl* d)
     {
         const Decl* q = d->parent;
-        if (q) d->slots = q->slots;
+        std::vector<Decl*> from = bases(d);
+        std::map<size_t, Decl*> mine;
         for (Decl* f : d->own) {
             Decl* old = q ? find(q->methods, f->name) : nullptr;
-            if (!old) {
+            if (old && old->virt == Decl::NotVirtual)
+                err(cat("`", old->recv, "`, which `", d->name, "` comes from, already has a function `", f->name, "`"), f->pos,
+                    "it could be replaced if it were `virtual` there");
+            std::vector<Decl*> olds, plain;
+            for (Decl* b : from)
+                if (Decl* o = find(b->methods, f->name)) {
+                    if (o->virt != Decl::NotVirtual) add(olds, o);
+                    else if (o->access != "private") add(plain, o);
+                }
+            plain = nearest(plain);
+            if (olds.empty()) {
+                if (plain.size() == 1)
+                    err(cat("`", plain[0]->recv, "`, which `", d->name, "` is like, already has a function `", f->name, "`"), f->pos,
+                        "it could be replaced if it were `virtual` there");
                 if (f->virt == Decl::Override)
-                    err(q ? cat("`", f->name, "` overrides nothing: `", q->name, "` has no function `", f->name, "`")
-                          : cat("`", f->name, "` overrides nothing: `", d->name, "` has no parent"), f->pos);
+                    err(cat("`", f->name, "` overrides nothing: ",
+                            !plain.empty() ? "it isn't virtual in " + listed(plain, true)
+                            : from.empty() ? cat("`", d->name, "` has no parent")
+                            : cat(listed(from, false), from.size() == 1 ? " has" : " have", " no function `", f->name, "`")), f->pos);
                 if (f->virt == Decl::Virtual) {
                     if (f->self_kind == Decl::NoSelf) err("a virtual function needs `self`: the object decides which version runs", f->pos);
-                    f->slot = d->slots.size();
-                    f->root = f;
-                    d->slots.push_back(f);
+                    new_slot(f);
+                    mine[f->slot] = f;
                 }
                 continue;
             }
-            if (old->virt == Decl::NotVirtual)
-                err(cat("`", old->recv, "`, which `", d->name, "` comes from, already has a function `", f->name, "`"), f->pos,
-                    "it could be replaced if it were `virtual` there");
+            old = olds[0];
             if (f->virt != Decl::Override)
                 err(cat("`", f->name, "` is virtual in `", old->recv, "`; write `override fn ", f->name, "` to replace it"), f->pos);
-            std::vector<const Type*> a, b;
-            for (size_t i = 1; i < f->rfields.size(); i++) a.push_back(f->rfields[i].ty);
-            for (size_t i = 1; i < old->rfields.size(); i++) b.push_back(old->rfields[i].ty);
-            if (f->self_kind == Decl::NoSelf || f->rret != old->rret || a != b)
-                err(cat("`", f->name, "` has to take and return the same as the one it overrides: ", p.types.fn(b, old->rret)->str(),
-                        ", after `self`"), f->pos);
-            if (f->said && f->access != old->access)
-                err(cat("`", f->name, "` is ", old->access, " in `", old->recv, "`, and that can't change"), f->pos);
+            f->roots.clear();
+            for (Decl* o : olds) {
+                if (o->final) err(cat("`", f->name, "` is final in `", o->recv, "`, so `", d->name, "` can't replace it"), f->pos);
+                if (o->promise && !f->promise)
+                    err(cat("`", f->name, "` is `const` in `", o->recv, "`, so what replaces it has to be `const` too"), f->pos,
+                        "who calls it counts on the promise to change nothing of the object");
+                std::vector<const Type*> a, b;
+                for (size_t i = 1; i < f->rfields.size(); i++) a.push_back(f->rfields[i].ty);
+                for (size_t i = 1; i < o->rfields.size(); i++) b.push_back(o->rfields[i].ty);
+                if (f->self_kind == Decl::NoSelf || f->rret != o->rret || a != b)
+                    err(cat("`", f->name, "` has to take and return the same as the one it overrides: ", p.types.fn(b, o->rret)->str(),
+                            ", after `self`"), f->pos);
+                if (f->said && f->access != o->access)
+                    err(cat("`", f->name, "` is ", o->access, " in `", o->recv, "`, and that can't change"), f->pos);
+                if (o->access != old->access)
+                    err(cat("`", f->name, "` is ", old->access, " in `", old->recv, "` and ", o->access, " in `", o->recv, "`, so no function can replace both"), f->pos);
+                for (Decl* r : o->roots) add(f->roots, r);
+            }
             f->access = old->access;
-            f->slot = old->slot;
-            f->root = old->root;
-            d->slots[f->slot] = f;
+            f->root = f->roots[0];
+            f->slot = f->root->slot;
+            for (Decl* r : f->roots) mine[r->slot] = f;
         }
-        if (q) for (auto& m : q->methods) if (m.first != "~") d->methods.insert(m);
+        std::map<size_t, std::vector<Decl*>> versions;
+        for (Decl* b : from) for (auto& s : b->slots) add(versions[s.first], s.second);
+        d->slots = mine;
+        for (auto& v : versions) if (!mine.count(v.first)) d->slots[v.first] = one_of(d, v.second);
+        for (Decl* b : from)
+            for (auto& m : b->methods) {
+                const std::string& name = m.first;
+                if (d->methods.count(name) || name == "~") continue;
+                std::vector<Decl*> fs, seen;
+                for (Decl* x : from) if (Decl* f = find(x->methods, name)) add(fs, f);
+                Decl* old = q ? find(q->methods, name) : nullptr;
+                if (old && old->virt == Decl::NotVirtual) fs = {old};        // it can't be replaced, so this stays what the name means
+                for (Decl* f : fs) if (f->virt != Decl::NotVirtual || f->access != "private" || has(d->line, owner(f))) seen.push_back(f);
+                if (seen.empty()) seen = {fs[0]};
+                d->methods[name] = one_of(d, seen);
+            }
+        for (Prop& x : d->properties)
+            if (x.path.size() == 1 && d->methods.count(x.path[0])) err(cat("`", d->name, "` already has a function `", x.path[0], "`"), x.pos);
+    }
+    Decl* one_of(const Decl* d, const std::vector<Decl*>& all)
+    {
+        std::vector<Decl*> fs = nearest(all);
+        if (fs.size() > 1) {
+            const Decl *a = fs[0], *b = fs[1];
+            for (const Decl* f : fs)
+                if (f->final)
+                    err(cat("`", a->recv, "` and `", b->recv, "` both bring a function `", a->name, "`, and it is final in `", f->recv, "`, so `", d->name, "` can't be both"), d->pos);
+            bool over = a->virt != Decl::NotVirtual || b->virt != Decl::NotVirtual;
+            err(cat("`", a->recv, "` and `", b->recv, "` both bring a function `", a->name, "`, so `", d->name, "` needs its own"), d->pos,
+                cat("write `", over ? "override " : "", "fn ", a->name, "(...)` in `", d->name, "`; it can call `", a->recv, ".", a->name, "(self, ...)`"));
+        }
+        return fs[0];
+    }
+
+    void taken_over()
+    {
+        for (auto& m : p.modules)
+            for (auto& it : m->items)
+                if (it->kind == Decl::Class)
+                    for (const Decl* c : it->kinds)
+                        if (!has(it->line, c) && !(it->parent && has(it->parent->kinds, c))) taken_over(it.get(), c);
+    }
+    void taken_over(const Decl* d, const Decl* c)
+    {
+        for (auto& f : c->mod->items) {
+            if (f->kind != Decl::Fn || !f->has_recv || f->recv != c->name || f->name == "~" || f->name == "clone.from") continue;
+            bool over = f->virt != Decl::NotVirtual;
+            if (over && std::none_of(f->roots.begin(), f->roots.end(), [&](const Decl* r) { return d->slots.at(r->slot) == f.get(); })) continue;      // d has another version
+            Pos at;
+            for (size_t i = d->likes.size(); i-- > 0;) if (has(d->likes[i]->kinds, c)) at = d->like_names[i].pos;
+            std::string note = f->final ? cat("`", f->name, "` is final in `", c->name, "`, so `", d->name, "` can't have its own")
+                : over ? cat("write an `override fn ", f->name, "` in `", d->name, "`") : f->name.find('.') != std::string::npos ? ""
+                : cat("`", d->name, "` could have its own `", f->name, "` if it were `virtual` in `", c->name, "`");
+            for (auto& ch : changes[f.get()]) {
+                auto x = d->answers.find(ch.key);
+                if (x == d->answers.end()) continue;
+                const Ans& a = x->second;
+                std::string does = cat("`", c->name, ".", f->name, "` "), what = cat("changes `", ch.key.second, "`, and `", ch.key.first->name, ".", ch.key.second, "` of a `", d->name, "` ");
+                bool fixed = std::any_of(a.rules.begin(), a.rules.end(), [](const FieldInfo* r) { return r->how == FieldInfo::Const; });
+                if (!(a.field.first && !fixed) && !(a.set && !ch.part)) err(cat(does, what, "can't be changed", a.set ? " in part" : ""), at, note);
+                for (const FieldInfo* r : a.rules)
+                    if (r->final && !trusts(f.get(), c, {r->owner}, r->trusted)) err(cat(does, what, "is final"), at, note);
+                if (f->promise && !loose(a)) err(cat(does, "is `const` and ", what, "isn't `mutable`"), at, note);
+            }
+        }
+    }
+
+    // What is read through a `const Name` may be answered by a `get` of any class that is like it, and has to stay a promise there.
+    void only_read()
+    {
+        for (auto& x : const_reads)
+            for (const Decl* r : x.cls->heirs) {
+                if (has(r->line, x.key.first)) continue;
+                const Decl* get = r->answers.at(x.key).get;
+                if (get && !get->promise)
+                    err(cat("`", x.fn->has_recv ? x.fn->recv + "." : "", x.fn->name, "` reads `", x.key.second, "` of a `const ", x.cls->name, "`, and the `get` for `",
+                            x.key.first->name, ".", x.key.second, "` in `", get->recv, "` isn't `const`"), get->pos, "write `const get { ... }`");
+            }
+    }
+
+    // ---- using them ----
+    struct Member { FieldKey key; const Type* ty = nullptr; std::vector<const FieldInfo*> rules; Ans ans; std::string shown; };
+    struct Row { Decl* cls; Ans ans; bool ok; };
+    struct Use {
+        Expr* obj;
+        Decl* d;                                       // the class that the code knows the object as
+        FieldKey key;                                  // the field that is meant, or null for a property with functions of its own
+        const Type* ty;
+        std::string what;
+        Pos pos;
+        std::vector<Row> rows;                         // every class that the object can be of. ok: it may be changed here
+        const FieldInfo* rule;                         // what forbids a change for a plain d, or null
+        bool plain, calls;
+        bool kept = false;                             // the object is a `const Name` here, and this isn't `mutable`
+        const Ans& mine() const { for (auto& r : rows) if (r.cls == d) return r.ans; return rows[0].ans; }
+    };
+    struct Change { FieldKey key; bool part; };
+    std::unordered_map<const Expr*, Use> uses;
+    std::map<const Decl*, std::vector<Change>> changes;
+    struct ConstRead { const Decl *fn, *cls; FieldKey key; };
+    std::vector<ConstRead> const_reads;                // what is read through a `const Name`, and by which function
+    const Local* self_local = nullptr;                 // the `self` of the class function being checked
+    std::map<std::pair<FieldKey, std::string>, Decl*> accessors, directs;
+    std::vector<std::pair<std::unique_ptr<Decl>, Function>> made;
+
+    static Member field_member(const Decl* d, const FieldInfo* i, const std::string& name)
+    {
+        return Member{{i->owner, name}, d->field(name)->ty, {i}, field_answer(i, name), name};
+    }
+    static Member prop_member(const Prop* q)
+    {
+        Ans a = prop_answer(q);
+        return Member{a.field, q->ty, a.rules, a, q->path.back()};
+    }
+    static bool any_member(const Decl* d, const std::string& name)
+    {
+        for (const Decl* k : d->kinds) if (k->field(name) || k->props.count(name)) return true;
+        return false;
+    }
+
+    bool member(const Type* t, const std::string& name, Pos pos, Member& out)
+    {
+        const Decl* d = t->decl;
+        std::vector<std::pair<const FieldInfo*, Member>> found, ok;
+        if (const FieldInfo* i = info_of(d, name)) found.emplace_back(i, field_member(d, i, name));
+        auto own_prop = d->props.find(name);
+        if (own_prop != d->props.end()) found.emplace_back(&own_prop->second->info, prop_member(own_prop->second));
+        for (Decl* c : d->kinds) {
+            if (has(d->line, c)) continue;
+            const FieldInfo* i = info_of(c, name);
+            auto q = c->props.find(name);
+            if (i && i->owner == c) {
+                const Ans& a = d->answers.at({c, name});
+                found.emplace_back(a.seen, Member{{c, name}, c->field(name)->ty, a.rules, a, c->name + "." + name});
+            } else if (q != c->props.end() && q->second->info.owner == c) {
+                found.emplace_back(&q->second->info, prop_member(q->second));
+            }
+        }
+        if (found.empty()) return false;
+        bool mine = (d->field(name) || d->props.count(name)) && usable(found[0].first);      // what it has by itself comes first
+        for (auto& m : found) if (usable(m.first)) ok.push_back(m);
+        if (ok.empty()) check_access(found[0].first->owner, name, found[0].first->access, pos, found[0].first->trusted);
+        if (!mine)
+            for (auto& m : ok)
+                if (!m.second.ans.same(ok[0].second.ans)) {
+                    std::string a = ok[0].second.shown, b = m.second.shown;
+                    a = a.substr(0, a.find('.')), b = b.substr(0, b.find('.'));
+                    err(cat("a `", d->name, "` has a `", name, "` as a `", a, "` and another one as a `", b, "`"), pos, cat("say which: `(x as ", t->read_only() ? "const " : "", a, ").", name, "`"));
+                }
+        out = ok[0].second;
+        return true;
+    }
+
+    bool usable(const FieldInfo* i)
+    {
+        return i->access == "public" || within(i->access == "protected" ? i->owner->heirs : std::vector<Decl*>{i->owner}, i->trusted);
+    }
+    bool allows(const FieldInfo* rule, const Decl* r)
+    {
+        if (rule->how != FieldInfo::Immutable) return rule->how == FieldInfo::Plain;
+        if (rule->final) return within({rule->owner}, rule->trusted);
+        if (within(rule->owner->children, rule->trusted)) return true;
+        return cur_owner && has(r->kinds, cur_owner) && !has(r->line, cur_owner);
+    }
+
+    // Is the answer a field that is `mutable`, so that a `const` function may change it?
+    static bool loose(const Ans& a) { return a.field.first && info_of(a.field.first, a.field.second)->loose; }
+    // Is v the object that the function being checked belongs to?
+    bool own_self(const Expr* v) const
+    {
+        while (v->kind == X::Widen || v->kind == X::Cast) v = v->a;
+        return v->kind == X::LocalRef && v->local == self_local;
+    }
+
+    Expr* use(Expr* v, Decl* d, const Member& m, Pos pos)
+    {
+        Use u{v, d, m.key, m.ty, "", pos, {}, nullptr, false, false};
+        Ans itself;
+        itself.field = m.key;
+        auto answer_of = [&](Decl* r) -> const Ans& { return !m.key.first ? m.ans : has(r->line, m.key.first) ? itself : r->answers.at(m.key); };
+        for (auto r : m.rules) if (!u.rule && !allows(r, d)) u.rule = r;
+        for (auto r : answer_of(d).rules) if (!u.rule && !allows(r, d)) u.rule = r;
+        for (Decl* r : d->heirs) {
+            const Ans& a = answer_of(r);
+            bool ok = !u.rule;
+            for (auto x : a.rules) ok = ok && allows(x, r);
+            ok = ok && (!v->ty->read_only() || loose(a));
+            u.calls = u.calls || !a.field.first;
+            u.rows.push_back(Row{r, a, ok});
+        }
+        u.what = m.shown.find('.') != std::string::npos || !m.key.first || m.rules.size() > 1 ? m.shown : d->name + "." + m.shown;
+        u.plain = m.key.first && has(d->line, m.key.first) && m.rules.size() == 1;
+        if (v->ty->read_only()) {
+            const Ans& a = answer_of(d);
+            u.kept = !loose(a);
+            if (a.get && !a.get->promise)
+                err(cat(own_self(v) ? cat("`", cur_fn->name, "` is `const`") : cat("this is a `", v->ty->str(), "`"), ", and the `get` of `", u.what, "` isn't",
+                        own_self(v) ? "" : " `const`", ", so it may change the object"), pos,
+                    "a `const get { ... }` promises not to");
+            if (m.key.first) const_reads.push_back(ConstRead{cur_fn, d, m.key});
+        }
+        Expr* out = read(u, v);
+        uses[out] = std::move(u);
+        return out;
+    }
+
+    Expr* answer_expr(const Use& u, Expr* obj, const Type* ty, std::vector<std::pair<Decl*, std::string>> table)
+    {
+        Expr* e = make_text(X::Answer, ty, u.pos, u.what, obj);
+        e->table = std::move(table);
+        return e;
+    }
+    Expr* made_call(X kind, const Type* ty, Pos pos, Decl* f, std::vector<Expr*> args)
+    {
+        Expr* e = make(kind, ty, pos);
+        e->decl = f;
+        e->args = std::move(args);
+        return e;
+    }
+    Expr* read(const Use& u, Expr* v)
+    {
+        std::vector<FieldKey> fields;
+        std::vector<Decl*> gets;
+        for (auto& r : u.rows) add(fields, r.ans.field), add(gets, r.ans.get);
+        if (!u.calls && fields.size() == 1) return place(make_text(X::ObjField, u.ty, u.pos, fields[0].second, v), true, !u.rule);
+        if (!u.calls) {
+            std::vector<std::pair<Decl*, std::string>> table;
+            for (auto& r : u.rows) table.emplace_back(r.cls, r.ans.field.second);
+            return place(make(X::Deref, u.ty, u.pos, answer_expr(u, v, p.types.ptr(u.ty), table)), true, !u.rule);
+        }
+        if (gets.size() == 1) return made_call(X::Call, u.ty, u.pos, gets[0], {coerce(v, gets[0]->rfields[0].ty, u.pos)});
+        Decl* f = accessor(u.key, "get");
+        return made_call(X::CallVirtual, u.ty, u.pos, f, {coerce(v, p.types.named(u.key.first, v->ty->read_only()), u.pos)});
+    }
+
+    static std::string who_may(const FieldInfo* i)
+    {
+        std::string who = "`" + i->owner->name + "`";
+        if (i->owner->children.size() > 1 && !i->final) who += " and its children";
+        for (auto w : i->trusted) who += " and `" + w->name + "`";
+        return who;
+    }
+    [[noreturn]] void refuse(const Use& u, Pos pos)
+    {
+        err(cat("access denied: `", u.what, "` of a `", u.d->name, "` can't be changed"), pos,
+            !u.rule ? "it has no `set`" : u.rule->how == FieldInfo::Const ? "it stays as `new` made it" : "only " + who_may(u.rule) + " can");
+    }
+
+    [[noreturn]] void promised(const Use& u, Pos pos)
+    {
+        const std::string& field = u.mine().field.second;
+        err(own_self(u.obj) ? cat("`", cur_fn->name, "` is `const`, so it can't change `", u.what, "`")
+            : cat("this is a `", u.obj->ty->str(), "`, so `", u.what, "` can't be changed through it"), pos,
+            u.mine().field.first ? cat("a field that `const` functions may change is `mutable ", field, ": ...`") : "");
+    }
+
+    // An array to take a slice of, and whether that can only be read. read: it is all that is asked for.
+    Expr* sliced(Expr* v, Pos pos, bool read, bool& constant)
+    {
+        const Expr* base = v;
+        while (base->kind == X::Field || (base->kind == X::Index && base->a->ty->is(T::Array))) base = base->a;
+        auto it = uses.find(base);
+        constant = read || !v->mut || (it != uses.end() && it->second.kept);
+        return constant || it == uses.end() ? v : change_place(v, pos);
+    }
+
+    // v, as a place to change or to point at, where it lies in a field of an object that answers in different ways.
+    Expr* change_place(Expr* v, Pos pos)
+    {
+        Expr* base = v;
+        std::vector<Expr*> over;
+        while (base->kind == X::Field || (base->kind == X::Index && base->a->ty->is(T::Array))) {
+            over.push_back(base);
+            base = base->a;
+        }
+        auto it = uses.find(base);
+        if (it == uses.end()) return v;
+        const Use& u = it->second;
+        if (u.plain && u.rule) return v;               // it has an error of its own, see denied()
+        if (u.rule) refuse(u, pos);
+        if (!u.mine().field.first)
+            err(cat("`", u.what, "` of a `", u.d->name, "` is answered by a function, so it has no address, and can only be changed as a whole"), pos);
+        if (u.kept) promised(u, pos);
+        changed(u, true);
+        if (base->kind == X::ObjField) return v;
+        std::vector<std::pair<Decl*, std::string>> table;
+        for (auto& r : u.rows) table.emplace_back(r.cls, r.ok && r.ans.field.first ? r.ans.field.second : "-");
+        Expr* fresh = place(make(X::Deref, u.ty, u.pos, answer_expr(u, u.obj, p.types.ptr(u.ty), table)), true, true);
+        if (over.empty()) return fresh;
+        over.back()->a = fresh;
+        for (Expr* x : over) place(x, true, true);
+        return v;
+    }
+
+    void changed(const Use& u, bool part)
+    {
+        if (u.key.first && own_self(u.obj)) changes[cur_fn].push_back(Change{u.key, part});
+    }
+
+    Stmt* assign_call(Node* s, const Use& u)
+    {
+        if (u.rule || (!u.mine().field.first && !u.mine().set)) refuse(u, s->pos);
+        if (u.kept) promised(u, s->pos);
+        changed(u, false);
+        std::vector<std::pair<Decl*, std::string>> may;
+        bool all = true;
+        for (auto& r : u.rows) {
+            bool ok = r.ok && (r.ans.field.first || r.ans.set);
+            may.emplace_back(r.cls, ok ? "" : "-");
+            all = all && ok;
+        }
+        Expr *obj = u.obj, *checked = all ? obj : answer_expr(u, obj, obj->ty, may), *value;
+        Stmt* before = nullptr;
+        if (s->name != "=" && !(obj->kind == X::LocalRef && !obj->local->mut)) {      // the object is found once
+            p.locals.push_back(Local{"each", obj->ty, false});
+            before = make_stmt(S::Let, s->pos, checked);
+            before->local = &p.locals.back();
+            obj = checked = place(make(X::LocalRef, obj->ty, u.pos), true, false);
+            obj->local = before->local;
+        }
+        if (s->name == "=") {
+            value = coerce(ex(s->b, u.ty), u.ty, s->b->pos);
+        } else {
+            Expr* now = read(u, obj);
+            Expr* rhs = ex(s->b, u.ty);
+            value = coerce(binop(s->name.substr(0, s->name.size() - 1), now, rhs, s->end, u.ty), u.ty, s->end);
+        }
+        std::vector<Decl*> sets;
+        for (auto& r : u.rows) if (r.ok) add(sets, r.ans.set);
+        Expr* call;
+        if (sets.size() == 1 && sets[0]) {
+            call = made_call(X::Call, VOID, s->pos, sets[0], {coerce(checked, p.types.named(owner(sets[0])), u.pos), value});
+        } else {
+            Decl* f = accessor(u.key, "set");
+            call = made_call(X::CallVirtual, VOID, s->pos, f, {coerce(checked, p.types.named(u.key.first, obj->ty->read_only()), u.pos), value});
+        }
+        Stmt* st = make_stmt(S::ExprStmt, s->pos, call);
+        if (!before) return st;
+        Stmt* b = make_stmt(S::Block, s->pos);
+        b->list = {before, st};
+        b->flag = true;
+        return b;
+    }
+
+    // A virtual function that reads or sets the field `key`, whatever answers for it.
+    Decl* accessor(const FieldKey& key, const std::string& what)
+    {
+        Decl*& f = accessors[{key, what}];
+        if (f) return f;
+        f = direct(key, what);
+        new_slot(f);
+        for (Decl* r : key.first->heirs) {
+            const Ans* a = has(r->line, key.first) ? nullptr : &r->answers.at(key);
+            r->slots[f->slot] = !a ? f : a->field.first ? direct(a->field, what) : what == "get" ? a->get : a->set;
+        }
+        return f;
+    }
+    // ---- clone() ----
+    std::map<const Decl*, Decl*> cloners;
+    // The class because of which a d can't be cloned, or null: the copy would do once more what its destructor does.
+    static const Decl* stuck(const Decl* d)
+    {
+        for (const Decl* c : d->line) if (c->end && !c->cloner) return c;
+        return nullptr;
+    }
+    // A virtual function that makes a copy of a d, as what the object really is.
+    Decl* cloner(Decl* d)
+    {
+        Decl*& f = cloners[d];
+        if (f) return f;
+        f = copier(d, d);
+        new_slot(f);
+        for (Decl* r : d->heirs) r->slots[f->slot] = r == d ? f : copier(r, d);
+        return f;
+    }
+    // A function that copies an r, field by field, then runs the `clone(from)` of its classes, and gives the copy as a d.
+    Decl* copier(Decl* r, Decl* d)
+    {
+        Pos pos = r->pos;
+        auto owned = std::make_unique<Decl>();
+        Decl* f = owned.get();
+        f->kind = Decl::Fn;
+        f->pos = pos;
+        f->pub = f->has_recv = f->promise = true;
+        f->name = "clone." + d->name;
+        f->recv = r->name;
+        f->mod = r->mod;
+        f->access = "public";
+        f->virt = Decl::Virtual;
+        f->self_kind = Decl::SelfValue;
+        f->rret = p.types.named(d);
+        p.nodes.emplace_back();
+        p.nodes.back().kind = K::Block;
+        f->body = &p.nodes.back();
+        p.locals.push_back(Local{"self", p.types.named(r, true), false});
+        Local* me = &p.locals.back();
+        f->rfields.push_back(TypedField{"self", me->ty});
+        p.locals.push_back(Local{"copy", p.types.named(r), false});
+        Local* copy = &p.locals.back();
+        auto ref = [&](Local* l, const Type* t) {
+            Expr* e = place(make(X::LocalRef, l->ty, pos), true, false);
+            e->local = l;
+            return coerce(e, t, pos);
+        };
+        Stmt* body = make_stmt(S::Block, pos);
+        if (const Decl* bad = stuck(r)) {
+            Expr* e = make(X::Panic, VOID, pos);
+            e->parts.emplace_back();
+            e->parts.back().text = cat("a ", r->name, " can't be cloned: ", bad->name, " has a destructor and no clone(from)");
+            body->list.push_back(make_stmt(S::ExprStmt, pos, e));
+        } else {
+            Expr* fresh = make(X::New, copy->ty, pos);
+            fresh->decl = r;
+            for (auto& q : r->rfields) {
+                fresh->names.push_back(q.name);
+                fresh->args.push_back(place(make_text(X::ObjField, q.ty, pos, q.name, ref(me, me->ty)), true, false));
+            }
+            Stmt* let = make_stmt(S::Let, pos, fresh);
+            let->local = copy;
+            body->list.push_back(let);
+            for (size_t i = r->line.size(); i-- > 0;) {
+                Decl* c = r->line[i];
+                if (c->cloner)
+                    body->list.push_back(make_stmt(S::ExprStmt, pos, made_call(X::Call, VOID, pos, c->cloner, {ref(copy, p.types.named(c)), ref(me, p.types.named(c, true))})));
+            }
+            Stmt* out = make_stmt(S::Return, pos, ref(copy, f->rret));
+            out->how = Stmt::Value;
+            body->list.push_back(out);
+        }
+        made.emplace_back(std::move(owned), Function{f, {me}, body});
+        return f;
+    }
+
+    // A function that reads or sets a field of a class that has it.
+    Decl* direct(const FieldKey& key, const std::string& what)
+    {
+        Decl*& known_one = directs[{key, what}];
+        if (known_one) return known_one;
+        bool get = what == "get";
+        Decl* c = key.first;
+        size_t at = size_t(c->field(key.second) - c->rfields.data());
+        const Type *ty = c->rfields[at].ty, *me = p.types.named(c);
+        Pos pos = c->info[at].pos;
+        auto owned = std::make_unique<Decl>();
+        Decl* f = known_one = owned.get();
+        f->kind = Decl::Fn;
+        f->pos = pos;
+        f->pub = f->has_recv = true;
+        f->name = key.second + "." + what;
+        f->recv = c->name;
+        f->mod = c->mod;
+        f->access = "public";
+        f->virt = Decl::Virtual;
+        f->self_kind = Decl::SelfValue;
+        f->rret = get ? ty : VOID;
+        p.nodes.emplace_back();
+        p.nodes.back().kind = K::Block;
+        f->body = &p.nodes.back();
+        auto local = [&](const char* name, const Type* t) {
+            p.locals.push_back(Local{name, t, false});
+            f->rfields.push_back(TypedField{name, t});
+            return &p.locals.back();
+        };
+        auto ref = [&](Local* l) {
+            Expr* e = place(make(X::LocalRef, l->ty, pos), true, false);
+            e->local = l;
+            return e;
+        };
+        Local* self = local("self", me);
+        Expr* field = place(make_text(X::ObjField, ty, pos, key.second, ref(self)), true, true);
+        Stmt* body = make_stmt(S::Block, pos);
+        std::vector<Local*> params = {self};
+        if (get) {
+            Stmt* r = make_stmt(S::Return, pos, field);
+            r->how = Stmt::Value;
+            body->list = {r};
+        } else {
+            params.push_back(local("value", ty));
+            body->list = {make_stmt(S::Assign, pos, field, ref(params[1]))};
+            body->flag = true;
+        }
+        made.emplace_back(std::move(owned), Function{f, params, body});
+        return f;
     }
 
     // The values of fields that `new` need not give: constants, like those of globals.
@@ -439,11 +1512,16 @@ struct Checker {
         for (size_t i = 0; i < d->rfields.size(); i++) {
             Node* n = d->info[i].init;
             if (!n || d->info[i].owner != d) continue;
-            mod = d->mod, const_ctx = true;
+            Module* mod0 = mod;
+            const Env* env0 = env;
+            bool ctx0 = const_ctx;
+            auto scopes0 = std::move(scopes);
+            mod = d->mod, env = &d->env, const_ctx = true;
             scopes.clear();
             const TypedField& f = d->rfields[i];
             d->info[i].value = coerce(ex(n, f.ty), f.ty, n->pos, cat("field `", f.name, "`"));
-            const_ctx = false;
+            mod = mod0, env = env0, const_ctx = ctx0;
+            scopes = std::move(scopes0);
         }
     }
 
@@ -470,9 +1548,12 @@ struct Checker {
             if (!recv || !is_type(recv))
                 err(cat("`", f->recv, "` is not a struct or enum declared in this module"), f->pos,
                     "methods live in the same module as their type");
-            if (recv->methods.count(f->name)) err(cat("`", f->recv, "` already has a method `", f->name, "`"), f->pos);
-            recv->methods[f->name] = f;
-            if (recv->kind == Decl::Class && f->name != "~") recv->own.push_back(f);
+            bool made_one = f->name.find('<') != std::string::npos;
+            if (recv->methods.count(f->name) && !made_one) err(cat("`", f->recv, "` already has a method `", f->name, "`"), f->pos);
+            if (f->name.find('.') == std::string::npos && !made_one) {      // the functions of a property are only for that, and those of a generic have it there
+                recv->methods[f->name] = f;
+                if (recv->kind == Decl::Class && f->name != "~") recv->own.push_back(f);
+            }
         }
         std::set<std::string> seen;
         for (size_t i = 0; i < f->params.size(); i++) {
@@ -480,7 +1561,7 @@ struct Checker {
             const Type* t;
             if (q.name == "self") {
                 if (i != 0 || !recv) err("`self` is only allowed as the first parameter of a method", q.pos);
-                const Type* rt = p.types.named(recv);
+                const Type* rt = p.types.named(recv, recv->kind == Decl::Class && f->promise);
                 t = q.node ? rtype(q.node) : rt;
                 if (t == rt) f->self_kind = Decl::SelfValue;
                 else if (recv->kind == Decl::Class) err("`self` of a class is just `self`: it already refers to the object", q.pos);
@@ -494,6 +1575,7 @@ struct Checker {
             seen.insert(q.name);
             f->rfields.push_back(TypedField{q.name, t});
         }
+        if (f->promise && f->self_kind == Decl::NoSelf) err("a `const fn` needs `self`: it promises to change nothing of its object", f->pos);
         f->rret = f->ret ? rtype(f->ret) : VOID;
         if (f->kind != Decl::Extern) return;
         std::vector<const Type*> all;
@@ -514,7 +1596,8 @@ struct Checker {
         Module* mod0 = mod;
         bool ctx0 = const_ctx;
         auto scopes0 = std::move(scopes);
-        mod = g->mod, const_ctx = true;
+        const Env* env0 = env;
+        mod = g->mod, env = &no_env, const_ctx = true;
         scopes.clear();
         const Type* ty = g->ty ? rtype(g->ty) : nullptr;
         Expr* v = ex(g->init, ty);
@@ -527,7 +1610,7 @@ struct Checker {
             g->rty = ty;
             p.setup.push_back(g);
         }
-        mod = mod0, const_ctx = ctx0;
+        mod = mod0, env = env0, const_ctx = ctx0;
         scopes = std::move(scopes0);
         g->state = Decl::Done;
     }
@@ -536,7 +1619,7 @@ struct Checker {
     {
         Decl* f = find(m->scope, "main");
         if (!f || f->kind != Decl::Fn) err(cat("`", m->path, "` has no `fn main`"));
-        if (!f->rfields.empty() && (f->rfields.size() != 1 || f->rfields[0].ty != p.types.slice(STR)))
+        if (!f->rfields.empty() && (f->rfields.size() != 1 || f->rfields[0].ty->bare != p.types.slice(STR)))
             err("`main` takes no parameters, or `args: []str`", f->pos);
         const Type* r = f->rret;
         if (!(r == VOID || r == I32 || (r->is(T::Result) && (r->elem == VOID || r->elem == I32))))
@@ -586,13 +1669,30 @@ struct Checker {
 
     const Type* rtype(Node* t)
     {
-        if (t->kind == K::TPtr) return p.types.ptr(rtype(t->a));
+        if (t->kind == K::TProp) return t->prop->ty;
+        if ((t->kind == K::TSlice || t->kind == K::TPtr) && t->a->kind == K::TConst) {
+            const Type* e = rtype(t->a->a);
+            if (!refers(e)) err("`const` goes before the whole type", t->a->pos, cat("write `const ", t->kind == K::TSlice ? "[]" : "*", e->str(), "`"));
+        }
+        if (t->kind == K::TPtr) {
+            const Type* e = rtype(t->a);
+            if (e == VOID) err("C's `void*` is `rawptr` in C♭", t->pos);
+            return p.types.ptr(e);
+        }
         if (t->kind == K::TOpt) {
             const Type* e = rtype(t->a);
             if (!e->is(T::Ptr) && !e->is(T::Fn) && !e->is_class())
                 err(cat("only a pointer, a function or an object can be nullptr, not a ", e->str()), t->pos,
                     cat("for a value that may be missing, use an error union such as `", e->str(), " ! Error`"));
             return p.types.opt(e);
+        }
+        if (t->kind == K::TConst) {
+            const Type* e = rtype(t->a);
+            if (e == RAW || !refers(e))
+                err(cat("only a class, a slice or a pointer can be `const`, and ", e->str(), " isn't one"), t->pos,
+                    e == RAW ? "C can always write through a `void*`; use `const *T`" : "what is copied needs no promise; a `let` never changes");
+            if (e->constant()) err("`const` is there twice", t->pos);
+            return p.types.constant(e);
         }
         if (t->kind == K::TSlice) {
             const Type* e = rtype(t->a);
@@ -615,8 +1715,16 @@ struct Checker {
             if (std::count(params.begin(), params.end(), VOID)) err("a parameter can't be void", t->pos);
             return p.types.fn(std::move(params), t->a ? rtype(t->a) : VOID);
         }
+        if (t->kind == K::TInst) {
+            Decl* d = lookup_type_path(t->names, t->pos, true);
+            if (d->tparams.empty()) err(cat("`", join(t->names), "` takes no types"), t->pos);
+            std::vector<const Type*> types = types_of(t->list);
+            return p.types.named(instance(d, types, t->pos));
+        }
         const std::string& name = t->names[0];
+        if (t->names.size() == 1 && env->count(name)) return env->at(name);
         if (t->names.size() == 1) {
+            if (name == "rawptr") return RAW;
             if (const Type* q = p.types.prim(name)) return q;
             if (const Type* q = alias(name)) {
                 if (in_extern)
@@ -633,9 +1741,20 @@ struct Checker {
         err(cat("`", path, "` is not a type"), t->pos);
     }
 
-    Decl* lookup_type_path(const std::vector<std::string>& path, Pos pos)
+    Decl* lookup_type_path(const std::vector<std::string>& path, Pos pos, bool types = false)      // types: they come after it, so it may be a generic
+    {
+        Decl* d = find_type_path(path, pos, types);
+        if (!d->tparams.empty() && !types) needs_types(d, pos);
+        return d;
+    }
+    Decl* find_type_path(const std::vector<std::string>& path, Pos pos, bool types)
     {
         if (path.size() == 1) {
+            if (env->count(path[0]) && !(types && mod->scope.count(path[0]))) {
+                const Type* t = env->at(path[0]);
+                if (!t->is(T::Named)) err(cat("`", path[0], "` is a ", t->str(), " here"), pos);
+                return t->decl;
+            }
             if (Decl* d = find(mod->scope, path[0])) return d;
             if (imported(path[0])) err(cat("`", path[0], "` is a module, not a type"), pos);
             err(cat("unknown type `", path[0], "`"), pos, hint(C_TYPE_HINTS, path[0]));
@@ -678,38 +1797,54 @@ struct Checker {
         return out;
     }
 
-    // Is this code in class d (heirs: or in one that comes from it), or trusted by it, be it only with this field?
-    bool within(Decl* d, bool heirs, const std::vector<Decl*>& trusted = {})
+    // Is this code in one of these classes, or trusted by one, or trusted with this one field?
+    bool within(const std::vector<Decl*>& classes, const std::vector<Decl*>& trusted = {})
     {
-        auto has = [](const std::vector<Decl*>& v, const Decl* w) { return std::find(v.begin(), v.end(), w) != v.end(); };
-        auto in = [&](const Decl* w, const Decl* c) { return w == c || has(c->trusted, w); };
-        for (const Decl* w : {cur_fn, cur_owner}) {
+        return trusts(cur_fn, cur_owner, classes, trusted);
+    }
+    // The same for any function and its class.
+    static bool trusts(const Decl* fn, const Decl* cls, const std::vector<Decl*>& classes, const std::vector<Decl*>& trusted)
+    {
+        for (const Decl* w : {fn, cls}) {
             if (!w) continue;
-            if (has(trusted, w) || in(w, d)) return true;
-            if (heirs) for (const Decl* c : d->heirs) if (in(w, c)) return true;
+            if (w->origin) w = w->origin;              // all that was made of one generic can use each other's
+            if (has(trusted, w)) return true;
+            for (const Decl* c : classes) if (w == (c->origin ? c->origin : c) || has(c->trusted, w)) return true;
         }
         return false;
+    }
+
+    // Only a `const fn` can be called on a `const Name`.
+    void keep(const Decl* f, const Expr* v, Pos pos)
+    {
+        if (v->ty->is_class() && v->ty->read_only() && !f->promise)
+            err(cat(own_self(v) ? cat("`", cur_fn->name, "` is `const`") : cat("this is a `", v->ty->str(), "`"), ", and `", f->recv, ".", f->name, "` isn't",
+                    own_self(v) ? "" : " a `const fn`", ", so it may change the object"), pos,
+                cat("if it changes nothing, make it `const fn ", f->name, "`"));
     }
 
     // The error for changing a place that lies in a field of an object, if it does.
     void denied(const Expr* v, Pos pos)
     {
         while (v->kind == X::Field || (v->kind == X::Index && v->a->ty->is(T::Array))) v = v->a;
+        if (v->kind == X::Index || v->kind == X::Deref) {
+            const Type* t = v->a->ty->is(T::Opt) ? v->a->ty->elem : v->a->ty;
+            if (t->constant()) err(cat("this is a `", t->str(), "`, so nothing can be changed through it"), pos);
+        }
         if (v->kind != X::ObjField) return;
         const Decl* c = v->a->ty->decl;
         const FieldInfo& info = c->info[size_t(c->field(v->text) - c->rfields.data())];
         const Decl* d = info.owner;
         if (info.how == FieldInfo::Const)
             err(cat("access denied: `", v->text, "` is `const` in class `", d->name, "`, so it stays as `new` made it"), pos);
-        std::string who = "`" + d->name + "`";
-        if (d->heirs.size() > 1) who += " and its children";
-        for (auto w : info.trusted) who += " and `" + w->name + "`";
-        err(cat("access denied: `", v->text, "` of a `", d->name, "` can only be changed by ", who), pos);
+        if (info.final && within(d->children))
+            err(cat("access denied: `", v->text, "` is final in class `", d->name, "`, so its children can't change it"), pos);
+        err(cat("access denied: `", v->text, "` of a `", d->name, "` can only be changed by ", who_may(&info)), pos);
     }
 
     void check_access(Decl* d, const std::string& name, const std::string& access, Pos pos, const std::vector<Decl*>& trusted = {})
     {
-        if (access != "public" && !within(d, access == "protected", trusted))
+        if (access != "public" && !within(access == "protected" ? d->heirs : std::vector<Decl*>{d}, trusted))
             err(cat("`", name, "` is ", access, " in class `", d->name, "`"), pos,
                 access == "private" ? "what is in a class is private unless it says `public`" : "");
     }
@@ -755,8 +1890,8 @@ struct Checker {
         if (f == NULLT && to->is(T::Opt)) return make(X::Null, to, v->pos);
         if (f == NULLT && (to->is(T::Ptr) || to->is(T::Fn) || to->is_class()))
             err(cat("a ", to->str(), " can't be nullptr"), pos, cat("write ?", to->str(), " for one that may be"));
-        if (f->is(T::Opt) && (f->elem == to || (to->is_class() && f->elem->goes_up(to)))) may_be_null(v, pos);
-        if ((f->is_int() && to->is_int() && widens(f, to)) || (f == F32 && to == F64) || (to->is(T::Opt) && to->elem == f) || f->goes_up(to)) {
+        if (f->is(T::Opt) && (f->elem->adds_const(to) || (to->is_class() && f->elem->goes_up(to)))) may_be_null(v, pos);
+        if ((f->is_int() && to->is_int() && widens(f, to)) || (f == F32 && to == F64) || f->fits(to) || f->goes_up(to)) {
             Expr* w = make(X::Widen, to, v->pos, v);
             w->cst = v->cst;
             return w;
@@ -775,10 +1910,21 @@ struct Checker {
     }
 
     // What to say to someone who has an f and needs a `to`, which some of them are.
-    static std::string down(const Type* f, const Type* to)
+    std::string down(const Type* f, const Type* to)
     {
-        if (!f->is_ref() || !to->is_ref() || f->object() == to->object() || !to->object()->goes_up(f->object())) return "";
-        return cat("`match` finds out what it is: `match ... { ", to->object()->decl->name, "(x) => { ... } _ => { } }`");
+        if (f != to && (f->is(T::Slice) || f->is(T::Ptr)) && f->bare == to->bare) {
+            if (f->constant() && !to->constant())
+                return cat("what is `const` stays `const`; whatever only reads can take a `", p.types.constant(to)->str(), "`",
+                           f->is(T::Slice) ? ", and a slice can be written to if its array is a `var`" : "");
+            if (f->is(T::Slice)) return cat("somebody could put something else into it; `", p.types.constant(to)->str(), "` is only read, so it can take this");
+        }
+        if (!f->is_ref() || !to->is_ref()) return "";
+        const Decl *x = f->object()->decl, *y = to->object()->decl;
+        bool up = has(x->kinds, y), under = has(y->kinds, x);
+        if (f->read_only() && !to->read_only() && (up || under))
+            return cat("what is `const` stays `const`, so that nobody can change the object through it; `const ", y->name, "` is the type for one that only reads");
+        if (x == y || !under) return "";
+        return cat("`match` finds out what it is, and `as ?", to->object()->str(), "` is `nullptr` if it isn't one: `match ... { ", to->object()->decl->name, "(x) => { ... } _ => { } }`");
     }
 
     // The error for using a ?*T or ?fn as if it were there.
@@ -838,11 +1984,30 @@ struct Checker {
         Decl* type = nullptr;
         explicit operator bool() const { return module || type; }
     };
-    Target path_target(Node* e)
+    Target path_target(Node* e, bool types = false)    // types: they come after it, so it may be a generic
+    {
+        guard.check(e->pos);
+        if (e->kind == K::Inst) {
+            Target t = path_target(e->a, true);
+            if (!t.type) return Target();
+            if (t.type->tparams.empty()) err(cat("`", t.type->name, "` takes no types"), e->pos);
+            std::vector<const Type*> args = types_of(e->list);
+            t.type = instance(t.type, args, e->pos);
+            return t;
+        }
+        Target t = plain_target(e, types);
+        if (t.type && !t.type->tparams.empty() && !types) needs_types(t.type, e->pos);
+        return t;
+    }
+    Target plain_target(Node* e, bool types)
     {
         Target t;
         if (e->kind == K::Name) {
             if (lookup_local(e->name)) return t;
+            if (env->count(e->name) && !(types && mod->scope.count(e->name))) {
+                if (env->at(e->name)->is(T::Named)) t.type = env->at(e->name)->decl;
+                return t;
+            }
             if (Decl* d = find(mod->scope, e->name)) {
                 if (is_type(d)) t.type = d;
             } else {
@@ -893,13 +2058,14 @@ struct Checker {
         case K::Field: return ex_field(e);
         case K::Call: return ex_call(e);
         case K::Index: return ex_index(e);
-        case K::SliceOf: return ex_slice_of(e);
+        case K::SliceOf: return ex_slice_of(e, expect);
         case K::StructLit: return ex_struct_lit(e);
         case K::New: return ex_new(e);
         case K::ArrayLit: return ex_array_lit(e, expect);
         case K::Bin: return ex_bin(e, expect);
         case K::Un: return ex_un(e, expect);
         case K::Cast: return ex_cast(e);
+        case K::Inst: return ex_inst(e);
         case K::Try: return ex_try(e);
         case K::Catch: return ex_catch(e);
         default: err("this isn't an expression", e->pos);
@@ -909,6 +2075,7 @@ struct Checker {
     // All-zero bits are a fine value of most types, but not of a pointer that has to point at something.
     void check_zero(const Type* t, const char* what, Pos pos)
     {
+        if (!env->empty()) return;                     // in a generic, a reference that was never set is as one that has ended
         std::set<const Type*> seen;
         if (const Type* bad = no_zero(t, seen))
             err(cat(what, " would make a ", bad->str(), " that is nullptr"), pos, cat("write ?", bad->str(), " for one that may be"));
@@ -937,8 +2104,8 @@ struct Checker {
         if (v->ty->is(T::Opt)) may_be_null(v, pos);
         if (const_ctx) err("pointers can't be followed in a global's initial value", pos);
         if (v->ty->elem == VOID)
-            err("a *void can't be followed, because it doesn't say what it points at", pos, "cast it first, e.g. `p as *u8`");
-        return place(make(X::Deref, v->ty->elem, pos, v), true, true);
+            err("a rawptr can't be followed, because it doesn't say what it points at", pos, "say it first: `reinterpret(*u8, p)` for plain memory, `p as ?Name` for an object");
+        return place(make(X::Deref, v->ty->elem, pos, v), true, !v->ty->constant());
     }
 
     Expr* ex_name(Node* e)
@@ -952,7 +2119,7 @@ struct Checker {
         if (imported(e->name))
             err(cat("`", e->name, "` is a module; name something inside it, like `", e->name, ".thing`"), e->pos);
         if (BUILTINS.count(e->name)) err(cat("`", e->name, "` is a builtin function; call it"), e->pos);
-        if (p.types.prim(e->name) || alias(e->name)) err(cat("`", e->name, "` is a type, not a value"), e->pos);
+        if (p.types.prim(e->name) || alias(e->name) || e->name == "rawptr") err(cat("`", e->name, "` is a type, not a value"), e->pos);
         err(cat("unknown name `", e->name, "`"), e->pos, hint(NAME_HINTS, e->name));
     }
 
@@ -971,12 +2138,16 @@ struct Checker {
             r->decl = d;
             return r;
         }
-        if (d->kind == Decl::Fn || d->kind == Decl::Extern) return fn_value(d, pos);
+        if (d->kind == Decl::Fn || d->kind == Decl::Extern) {
+            if (!d->tparams.empty()) needs_types(d, pos);
+            return fn_value(d, pos);
+        }
         err(cat("`", d->name, "` is a type, not a value"), pos);
     }
 
     Expr* fn_value(Decl* d, Pos pos)
     {
+        need(d);
         Expr* r = make(X::FnRef, p.types.fn(d), pos);
         r->decl = d;
         return r;
@@ -997,6 +2168,7 @@ struct Checker {
             }
             if (f) {
                 check_method(d, f, e->pos);
+                if (!f->tparams.empty()) needs_types(f, e->pos);
                 has_body(f, e->pos);
                 return fn_value(f, e->pos);
             }
@@ -1012,12 +2184,10 @@ struct Checker {
         const Type* t = v->ty;
         if (t->is_class()) {
             Decl* d = t->decl;
-            const TypedField* f = d->field(name);
-            if (!f) err(cat("class `", d->name, "` has no field `", name, "`"), pos, d->methods.count(name) ? "it's a function, so call it" : "");
-            const FieldInfo& info = d->info[size_t(f - d->rfields.data())];
-            check_access(info.owner, name, info.access, pos, info.trusted);
-            return place(make_text(X::ObjField, f->ty, pos, name, v), true,
-                         info.how == FieldInfo::Plain || (info.how == FieldInfo::Immutable && within(info.owner, true, info.trusted)));
+            Member m;
+            if (!member(t, name, pos, m))
+                err(cat("class `", d->name, "` has no field `", name, "`"), pos, d->methods.count(name) ? "it's a function, so call it" : "");
+            return use(v, d, m, pos);
         }
         if (t->is_struct()) {
             if (const TypedField* f = t->decl->field(name)) {
@@ -1033,7 +2203,7 @@ struct Checker {
             return int_lit(USIZE, pos, BigInt::of_u64(t == STR ? v->cst->s.size() : t->n));
         if (t->is(T::Slice) && const_ctx) err("a slice can't be read in a global's initial value", pos);
         if (name == "len" && (t == STR || t->is(T::Array) || t->is(T::Slice))) return make(X::Len, USIZE, pos, v);
-        if (name == "ptr" && t->is(T::Slice)) return make(X::SlicePtr, p.types.ptr(t->elem), pos, v);
+        if (name == "ptr" && t->is(T::Slice)) return make(X::SlicePtr, p.types.ptr(t->elem, t->constant()), pos, v);
         if (t->is(T::Named)) err(cat("`", t->decl->name, "` is an enum; its payloads are read with `match`"), pos);
         err(cat(t->str(), " has no field `", name, "`"), pos);
     }
@@ -1083,22 +2253,25 @@ struct Checker {
     Expr* ex_new(Node* e)
     {
         if (const_ctx) err("`new` isn't allowed in a global's initial value", e->pos);
+        if (mod->unmanaged) err("an `unmanaged` file can't use `new`", e->pos, "objects are counted; `alloc` gives memory that nobody counts here");
         Decl* d = path_target(e->a).type;
         if (!d) err("this isn't a class", e->pos);
         if (d->kind != Decl::Class)
             err(cat("`", d->name, "` is not a class, so it needs no `new`"), e->pos,
                 d->kind == Decl::Struct ? cat("a struct is a value: write `", d->name, "{...}`") : "");
-        for (auto f : d->slots)
-            if (!f->body)
+        for (auto& s : d->slots) {
+            const Decl* f = s.second;
+            if (f && !f->body)
                 err(cat("a `", d->name, "` can't be made: its function `", f->name, "` has no body"), e->pos,
                     cat("make one of a child class that has `override fn ", f->name, "`"));
+        }
         Expr* s = make(X::New, p.types.named(d), e->pos);
         s->decl = d;
         auto given = [&](const std::string& n) { return std::count(s->names.begin(), s->names.end(), n) != 0; };
         for (auto& g : e->params) {
             if (given(g.name)) err(cat("field `", g.name, "` is given twice"), g.pos);
             const TypedField* f = d->field(g.name);
-            if (!f) err(cat("class `", d->name, "` has no field `", g.name, "`"), g.pos);
+            if (!f) err(cat("class `", d->name, "` has no field `", g.name, "`"), g.pos, d->props.count(g.name) ? "it is a property; `new` gives values to fields" : "");
             const FieldInfo& info = d->info[size_t(f - d->rfields.data())];
             check_access(info.owner, g.name, info.access, g.pos, info.trusted);
             Expr* v = coerce(ex(g.node, f->ty), f->ty, g.node->pos, cat("field `", g.name, "`"));
@@ -1111,10 +2284,10 @@ struct Checker {
             const FieldInfo& info = d->info[i].owner->info[i];         // a parent's fields come first
             if (given(n) || info.value) continue;
             bool mine = info.owner == d;
-            if (access != "public" && !within(info.owner, access == "protected", info.trusted) && !mine)
+            if (!usable(&info) && !mine)
                 err(cat("a `", d->name, "` can't be made here: `", n, "` is ", access, " in `", info.owner->name, "` and has no default"), e->pos,
                     cat("give the field a value there, as in `", n, ": ... = 0`", access == "private" ? ", or make it `protected`" : ""));
-            if (access != "public" && !within(info.owner, access == "protected", info.trusted))
+            if (!usable(&info))
                 err(cat("only `", d->name, "`'s own functions can make one: `", n, "` is ", access, " and has no default"), e->pos,
                     cat("give the field a value, as in `", n, ": ... = 0`, or write a `public fn` in the class that makes one"));
             missing += cat(missing.empty() ? "" : ", ", "`", n, "`");
@@ -1153,7 +2326,13 @@ struct Checker {
     {
         const std::string& op = e->name;
         if (op == "&") {
-            Expr* v = ex_raw(e->a);
+            const Type* wanted = expect && expect->is(T::Opt) ? expect->elem : expect;
+            if (wanted && wanted->is(T::Ptr) && wanted->constant()) {         // it is only going to be read
+                Expr* v = ex_raw(e->a);
+                if (!v->lv) err("`&` needs a variable, field or element", e->pos);
+                return make(X::AddrOf, p.types.ptr(v->ty, true), e->pos, v);
+            }
+            Expr* v = change_place(ex_raw(e->a), e->pos);
             if (!v->lv) err("`&` needs a variable, field or element", e->pos);
             if (!v->mut) {
                 denied(v, e->pos);
@@ -1304,13 +2483,21 @@ struct Checker {
                 err(cat("`", op, "` isn't defined for ", t->decl->name), pos, cat("C♭ has no operator overloading; ",
                     t->is_enum() ? "use `match`" : "compare the fields, or write an `eq` method"));
         }
+        if ((op == "==" || op == "!=") && l->ty != r->ty && !l->ty->is_ref() && (l->ty->is(T::Ptr) || l->ty->is(T::Opt) || l->ty->is(T::Fn)))
+            for (const Type* t : {l->ty, r->ty})
+                if (l->ty->fits(t) && r->ty->fits(t)) {            // one that only reads, with one that doesn't
+                    l = coerce(l, t, pos);
+                    return make_text(X::Binary, BOOL, pos, op, l, coerce(r, t, pos));
+                }
         if ((op == "==" || op == "!=") && ((r->ty->is(T::Opt) && r->ty->elem == l->ty) || (l->ty->is(T::Opt) && l->ty->elem == r->ty))) {
             const Type* o = r->ty->is(T::Opt) ? r->ty : l->ty;         // a *T with a ?*T
             l = coerce(l, o, pos);
             return binop(op, l, coerce(r, o, pos), pos, expect);
         }
         if ((op == "==" || op == "!=") && l->ty->is_ref() && r->ty->is_ref()) {       // of a class and one that comes from it
-            const Type *a = l->ty->object(), *b = r->ty->object(), *t = a->goes_up(b) ? b : b->goes_up(a) ? a : nullptr;
+            const Type *a = l->ty->object(), *b = r->ty->object();
+            if (a->read_only() || b->read_only()) a = p.types.named(a->decl, true), b = p.types.named(b->decl, true);
+            const Type* t = a->goes_up(b) ? b : b->goes_up(a) ? a : nullptr;
             if (t) {
                 if (l->ty->is(T::Opt) || r->ty->is(T::Opt)) t = p.types.opt(t);
                 l = coerce(l, t, pos);
@@ -1385,13 +2572,35 @@ struct Checker {
             c->cst = v->cst;
             return c;
         }
-        if (f->goes_up(to)) return coerce(v, to, e->pos);
-        if (f->is_ref() && to->is_ref())
+        if (f->goes_up(to) || (f->fits(to) && !f->is(T::Opt) && !f->is(T::Fn) && f != NULLT)) return coerce(v, to, e->pos);
+        bool raw = f == RAW || (f->is(T::Opt) && f->elem == RAW), to_raw = to == RAW || (to->is(T::Opt) && to->elem == RAW);
+        if (f->is_ref() && to->is_ref()) {
+            if (to->is(T::Opt) && (to->read_only() || !f->read_only())) {
+                const Decl *c = f->object()->decl, *d = to->elem->decl;
+                if (std::none_of(d->heirs.begin(), d->heirs.end(), [&](Decl* h) { return has(c->heirs, h); }))
+                    err(cat("a ", c->name, " is never a ", d->name), e->pos, cat("`", d->name, "` doesn't come from `", c->name, "`"));
+                return as_object(to, e->pos, v);
+            }
             err(cat("can't cast ", f->str(), " to ", to->str()), e->pos, down(f, to));
+        }
+        if (raw && to->is_ref()) {
+            if (const_ctx) err("objects can't be used in a global's initial value", e->pos);
+            if (!to->is(T::Opt)) err(cat("can't cast ", f->str(), " to ", to->str()), e->pos, cat("`as ?", to->str(), "` finds out, and is `nullptr` if it isn't one"));
+            return as_object(to, e->pos, v);
+        }
+        if (f->is_ref() && to_raw) {
+            if (f->is(T::Opt) && to == RAW) may_be_null(v, e->pos);
+            const Expr* x = v;
+            while (x->kind == X::Widen || x->kind == X::Cast) x = x->a;
+            bool copy = (x->kind == X::Call || x->kind == X::CallVirtual)
+                && std::any_of(cloners.begin(), cloners.end(), [&](const std::pair<const Decl* const, Decl*>& q) { return q.second == x->decl; });
+            if (x->kind == X::New || copy)
+                err("nothing holds this new object, so it would end before C could use it", e->pos, "`pin(...)` keeps it until `unpin`, or put it in a variable first");
+            return make(X::Ticket, to, e->pos, v);
+        }
         if (f == UINT || f == UFLOAT) {
             v = concretize(v, e->pos);
             f = v->ty;
-            if (to->is_pointer() && f->is_int()) return make(X::Cast, to, e->pos, v);
         }
         if ((f->is_num() || f == BOOL) && to->is_num() && !(f == BOOL && to->is_float())) {
             if (!const_ctx) return make(X::Cast, to, e->pos, v);
@@ -1407,14 +2616,36 @@ struct Checker {
             }
             return int_const(wrap_int(f == BOOL ? BigInt(c.b) : c.i, to), to, e->pos);
         }
-        bool word = to == USIZE || to == U64, from_word = f == USIZE || f == U64;
-        if ((f->is_pointer() && (to->is_pointer() || word)) || (from_word && to->is_pointer())) return make(X::Cast, to, e->pos, v);
         if ((f->is(T::Opt) && f->elem == to) || (to->is(T::Opt) && to->elem == f)) return make(X::Cast, to, e->pos, v);      // of functions
+        if (f->is_pointer() || to->is_pointer()) {
+            const Type *a = f->is(T::Opt) ? f->elem : f, *b = to->is(T::Opt) ? to->elem : to;
+            bool plain = !holds_counted(a) && !holds_counted(b);
+            if (a->is(T::Ptr) && a->constant() && !b->constant())
+                err(cat("can't cast ", f->str(), " to ", to->str()), e->pos,
+                    cat("what is `const` stays `const`", b == RAW ? cat(", and C can write through a rawptr; if it only reads, declare its parameter as `", a->str(), "`") : ""));
+            if (b == RAW && f->is_pointer() && plain) return make(X::Cast, to, e->pos, v);
+            err(cat("can't cast ", f->str(), " to ", to->str()), e->pos, same_memory(f, to, plain));
+        }
         if (f->is_unit_enum() && to->is_int()) {
             if (const_ctx) return int_const(wrap_int(known_value(v, e->pos).i, to), to, e->pos);
             return make(X::Cast, to, e->pos, v);
         }
         err(cat("can't cast ", f->str(), " to ", to->str()), e->pos);
+    }
+
+    // What to say to someone who wants a pointer to be something else.
+    static std::string same_memory(const Type* f, const Type* to, bool plain)
+    {
+        if (!(f->is_pointer() || f->is_int()) || !(to->is_pointer() || to->is_int())) return "";
+        if (!plain)
+            return "objects, slices and texts are counted, and memory that holds them can't be seen as something else; what C has to give back can be an object: `object as rawptr`";
+        return cat("`as` converts values; to see the same memory as another type, write `reinterpret(", to->str(), ", ...)`");
+    }
+    Expr* as_object(const Type* to, Pos pos, Expr* v)
+    {
+        Expr* e = make(X::AsObject, to, pos, v);
+        e->decl = to->elem->decl;
+        return e;
     }
 
     // An index, and whether it was a literal.
@@ -1447,7 +2678,7 @@ struct Checker {
                 err(cat("index ", i.first->cst->i, " is out of bounds for ", t->str()), e->pos);
             return place(make(X::Index, t->elem, e->pos, b, i.first), b->lv, b->mut);
         }
-        if (t->is(T::Slice)) return place(make(X::Index, t->elem, e->pos, b, i.first), true, true);
+        if (t->is(T::Slice)) return place(make(X::Index, t->elem, e->pos, b, i.first), true, !t->constant());
         if (t == STR) return place(make(X::Index, U8, e->pos, b, i.first), true, false);
         if (t->is(T::Ptr))
             err("C♭ has no pointer indexing or pointer arithmetic", e->pos,
@@ -1455,7 +2686,7 @@ struct Checker {
         err(cat("can't index ", t->str()), e->pos);
     }
 
-    Expr* ex_slice_of(Node* e)
+    Expr* ex_slice_of(Node* e, const Type* expect)
     {
         if (const_ctx) err("slicing isn't allowed in a global's initial value", e->pos);
         Expr* b = deref_container(ex(e->a), e->pos);
@@ -1464,7 +2695,9 @@ struct Checker {
         Expr* hi = e->c ? index(e->c).first : nullptr;
         if (t->is(T::Array)) {
             if (!b->lv) err("only an array variable can be sliced", e->pos, "bind it with `let` first");
-            return make(X::SliceOf, p.types.slice(t->elem), e->pos, b, lo, hi);
+            bool constant = false;
+            b = sliced(b, e->pos, expect && expect->is(T::Slice) && expect->constant(), constant);
+            return make(X::SliceOf, p.types.slice(t->elem, constant), e->pos, b, lo, hi);
         }
         if (t->is(T::Slice) || t == STR) return make(X::SliceOf, t, e->pos, b, lo, hi);
         err(cat("can't slice ", t->str()), e->pos);
@@ -1502,16 +2735,24 @@ struct Checker {
     Expr* ex_call(Node* e)
     {
         Node* c = e->a;
-        if (const_ctx) {
+        std::vector<const Type*> types;
+        if (c->kind == K::Inst) {
+            types = types_of(c->list);
+            c = c->a;
+        }
+        if (const_ctx && !(c->kind == K::Name && c->name == "reinterpret")) {
             Decl* d = c->kind == K::Field ? path_target(c->a).type : nullptr;
             if (!(d && d->kind == Decl::Enum && d->variant(c->name))) err("calls aren't allowed in a global's initial value", e->pos);
         }
         if (c->kind == K::Name) {
             Local* l = lookup_local(c->name);
             Decl* d = find(mod->scope, c->name);
-            if (!l && !d && BUILTINS.count(c->name)) return builtin(c->name, e);
+            if (!l && !d && BUILTINS.count(c->name)) {
+                if (!types.empty()) err(cat("`", c->name, "` takes no types"), c->pos);
+                return builtin(c->name, e);
+            }
             if (l) return call_value(ex(c), &c->name, e);
-            if (d && (d->kind == Decl::Fn || d->kind == Decl::Extern)) return call(d, e->list, e->pos);
+            if (d && (d->kind == Decl::Fn || d->kind == Decl::Extern)) return call(d, e->list, e->pos, nullptr, types);
             if (d && d->kind == Decl::Global) return call_value(ex(c), &c->name, e);
             if (d && d->kind == Decl::Struct) err(cat("build a `", d->name, "` with `", d->name, "{field: value, ...}`"), c->pos);
             if (d) err(cat("`", c->name, "` isn't a function"), c->pos);
@@ -1523,7 +2764,7 @@ struct Checker {
             Decl* d = member(t.module, c->name, c->pos);
             if (d->kind == Decl::Global) return call_value(ex(c), &c->name, e);
             if (d->kind != Decl::Fn && d->kind != Decl::Extern) err(cat("`", c->name, "` isn't a function"), c->pos);
-            return call(d, e->list, e->pos);
+            return call(d, e->list, e->pos, nullptr, types);
         }
         if (Decl* d = t.type) {
             if (const TypedVariant* v = d->kind == Decl::Enum ? d->variant(c->name) : nullptr) {
@@ -1540,7 +2781,7 @@ struct Checker {
             if (!f) err(cat("`", d->name, "` has no method or variant `", c->name, "`"), c->pos);
             check_method(d, f, c->pos);
             has_body(f, c->pos);
-            return call(f, e->list, e->pos);         // this version, whatever the object is
+            return call(f, e->list, e->pos, nullptr, types);         // this version, whatever the object is
         }
         Expr* recv = ex(c->a);
         const Type* rt = recv->ty->is(T::Opt) ? recv->ty->elem : recv->ty;
@@ -1550,19 +2791,37 @@ struct Checker {
                 check_method(rt->decl, f, c->pos);
                 if (f->self_kind == Decl::NoSelf)
                     err(cat("`", rt->decl->name, ".", c->name, "` has no `self`; call it as `", rt->decl->name, ".", c->name, "(...)`"), c->pos);
-                Expr* out = call(f, e->list, e->pos, receiver(recv, f, c->pos));
+                keep(f, recv, c->pos);
+                Expr* out = call(f, e->list, e->pos, receiver(recv, f, c->pos), types);
                 auto& heirs = rt->decl->heirs;
-                if (f->virt != Decl::NotVirtual && (!f->body || std::any_of(heirs.begin(), heirs.end(), [&](Decl* h) { return h->slots[f->slot] != f; })))
+                if (f->virt != Decl::NotVirtual && (!f->body || std::any_of(heirs.begin(), heirs.end(), [&](Decl* h) { return h->slots.at(f->slot) != f; })))
                     out->kind = X::CallVirtual;
                 return out;
             }
-            if (!rt->is_enum() && rt->decl->field(c->name)) {
+            if ((rt->is_struct() && rt->decl->field(c->name)) || (rt->is_class() && any_member(rt->decl, c->name))) {
                 Expr* f = field_of(recv, c->name, c->pos);
                 if (!f->ty->is(T::Fn) && !(f->ty->is(T::Opt) && f->ty->elem->is(T::Fn))) err(cat("`", c->name, "` is a field of ", rt->decl->name, ", not a method"), c->pos);
                 return call_value(f, &c->name, e);
             }
+            if (c->name == "clone" && rt->is_class()) return clone(recv, e);
         }
         err(cat(recv->ty->str(), " has no method `", c->name, "`"), c->pos);
+    }
+
+    // object.clone(), which every class has.
+    Expr* clone(Expr* v, Node* e)
+    {
+        Pos pos = e->a->pos;
+        if (!e->list.empty()) err(cat("`clone` takes 0 argument(s), got ", e->list.size()), e->pos);
+        if (v->ty->is(T::Opt)) may_be_null(v, pos);
+        if (v->ty->is(T::Ptr)) v = deref(v, pos);
+        if (mod->unmanaged) err("an `unmanaged` file can't use `clone`", pos, "it makes an object, and objects are counted");
+        Decl* d = v->ty->decl;
+        if (const Decl* bad = stuck(d))
+            err(cat("a `", d->name, "` can't be cloned: `", bad->name, "` has a destructor and no `clone(from)`"), pos,
+                cat("`~", bad->name, "` would run for both objects; write `clone(from) { ... }` in `", bad->name, "`, to give the copy what is its own"));
+        Decl* f = cloner(d);
+        return made_call(d->heirs.size() > 1 ? X::CallVirtual : X::Call, p.types.named(d), e->pos, f, {coerce(v, p.types.named(d, true), pos)});
     }
 
     // Call what is in a variable, a field, an array...
@@ -1589,7 +2848,10 @@ struct Checker {
     {
         if (v->ty->is(T::Opt)) may_be_null(v, pos);
         if (f->self_kind == Decl::SelfPointer) {
+            if (v->ty->is(T::Ptr) && v->ty->constant())
+                err(cat("`", f->name, "` takes `self: *", f->recv, "` and may change it, but this is a `", v->ty->str(), "`"), pos);
             if (v->ty->is(T::Ptr)) return v;
+            v = change_place(v, pos);
             if (!v->lv) err(cat("`", f->name, "` takes `self: *", f->recv, "`, so it needs a variable to work on"), pos);
             if (!v->mut) {
                 denied(v, pos);
@@ -1608,8 +2870,16 @@ struct Checker {
             err(cat("`", f->recv, ".", f->name, "` has no body; call it as `object.", f->name, "(...)`, and the object decides which one runs"), pos);
     }
 
-    Expr* call(Decl* f, const std::vector<Node*>& args, Pos pos, Expr* recv = nullptr)
+    Expr* call(Decl* f, const std::vector<Node*>& args, Pos pos, Expr* recv = nullptr, const std::vector<const Type*>& types = {})
     {
+        std::vector<Expr*> given(args.size());
+        if (!f->tparams.empty()) {
+            std::vector<const Type*> with = types.empty() ? infer(f, args, pos, recv != nullptr, given) : types;
+            f = fn_instance(f, with, pos);
+        } else if (!types.empty()) {
+            err(cat("`", f->name, "` takes no types"), pos);
+        }
+        need(f);
         size_t skip = recv ? 1 : 0, want = f->rfields.size() - skip;
         std::string shown = f->has_recv ? f->recv + "." + f->name : f->name;
         if (args.size() != want) err(cat("`", shown, "` takes ", want, " argument(s), got ", args.size()), pos);
@@ -1617,7 +2887,10 @@ struct Checker {
         if (recv) vals.push_back(recv);
         for (size_t i = 0; i < args.size(); i++) {
             const TypedField& q = f->rfields[i + skip];
-            vals.push_back(coerce(ex(args[i], q.ty), q.ty, args[i]->pos, cat("argument `", q.name, "` of `", shown, "`")));
+            bool first = vals.empty() && f->self_kind != Decl::NoSelf;         // Name.function(object, ...)
+            Expr* v = given[i] ? given[i] : ex(args[i], q.ty);
+            if (first) keep(f, v, args[i]->pos);
+            vals.push_back(coerce(v, q.ty, args[i]->pos, cat("argument `", q.name, "` of `", shown, "`")));
         }
         Expr* c = make(X::Call, f->rret, pos);
         c->decl = f;
@@ -1672,7 +2945,7 @@ struct Checker {
             Part q;
             if (s.first) {
                 Node* a = e->list[k++];
-                q.value = concretize(ex(a), a->pos);
+                q.value = concretize(ex(a, a->kind == K::SliceOf ? just_read() : nullptr), a->pos);
                 if (q.value->ty == VOID) err("this produces no value to print", a->pos);
                 check_spec(s.second, q.value->ty, a->pos);
                 q.spec = s.second;
@@ -1689,11 +2962,14 @@ struct Checker {
         if (spec.empty()) return;
         if (spec == "x" || spec == "c") {
             if (!t->is_int()) err(cat("`{", spec, "}` needs an integer, found ", t->str()), pos);
+        } else if (spec == "s") {
+            if (!(t->is(T::Slice) || t->is(T::Array)) || t->elem != U8)
+                err(cat("`{s}` needs bytes, as a slice or an array of u8, found ", t->str()), pos, t == STR ? "a `str` is written by `{}`" : "");
         } else if (spec[0] == '.' && spec.size() > 1 && spec.find_first_not_of("0123456789", 1) == std::string::npos) {
             if (spec.size() > 5 || std::stoi(spec.substr(1)) > 1000) err(cat("`{", spec, "}` asks for more than 1000 decimals"), pos);
             if (!t->is_float()) err(cat("`{", spec, "}` needs a float, found ", t->str()), pos);
         } else {
-            err(cat("unknown format `{", spec, "}`"), pos, "C♭ v0 knows {}, {x}, {c} and {.N}");
+            err(cat("unknown format `{", spec, "}`"), pos, "C♭ v0 knows {}, {x}, {c}, {s} and {.N}");
         }
     }
 
@@ -1729,14 +3005,72 @@ struct Checker {
             check_zero(t, "`alloc` gives all-zero elements, which", e->pos);
             Expr* r = make(X::Alloc, p.types.slice(t), e->pos, coerce(ex(e->list[1], USIZE), USIZE, e->list[1]->pos, "the count"));
             r->of = t;
+            r->flag = e->a->flag || mod->unmanaged;
             return r;
         }
         if (name == "free") {
-            if (n != 1) err("free takes the slice that alloc returned", e->pos);
+            if (n != 1) err("free takes one object, slice or rawptr", e->pos);
             Expr* v = ex(e->list[0]);
+            if (v->ty->read_only()) err(cat("`free` would end the object, and a ", v->ty->str(), " can only be read"), e->list[0]->pos);
             if (v->ty->is_ref()) return make(X::End, VOID, e->pos, v);
-            if (!v->ty->is(T::Slice)) err(cat("free takes an object, or a slice from alloc, found ", v->ty->str()), e->list[0]->pos);
+            if (v->ty == RAW || (v->ty->is(T::Opt) && v->ty->elem == RAW)) {
+                const Expr* x = v;
+                while (x->kind == X::Widen || x->kind == X::Cast) x = x->a;
+                if (x->kind == X::AddrOf || x->kind == X::TextPtr) err("this isn't memory from malloc", e->list[0]->pos, "a variable goes by itself, and so does a text");
+                if (x->kind == X::Ticket && x->a->ty->read_only())
+                    err(cat("`free` would end the object, and a ", x->a->ty->str(), " can only be read"), e->list[0]->pos);
+                return make(X::Free, VOID, e->pos, v);
+            }
+            if (!v->ty->is(T::Slice))
+                err(cat("free takes an object, a slice from alloc, or a rawptr from malloc, found ", v->ty->str()), e->list[0]->pos,
+                    v->ty->is_pointer() ? "if this came from malloc, write `free(p as rawptr)`" : "");
+            if (v->ty->constant()) err(cat("`free` would end the memory, and a ", v->ty->str(), " can only be read"), e->list[0]->pos);
             return make(X::Free, VOID, e->pos, v);
+        }
+        if (name == "format") {
+            if (mod->unmanaged) err("an `unmanaged` file can't use `format`", e->pos, "it makes a text, whose memory is counted");
+            auto parts = format_parts(e, false);
+            p.types.makes_texts();
+            Expr* x = make(X::Format, STR, e->pos);
+            x->parts = std::move(parts);
+            return x;
+        }
+        if (name == "malloc") {
+            if (n != 1) err("malloc takes a number of bytes: `malloc(64)`", e->pos, "`alloc(T, n)` gives n elements of a type, as a []T");
+            return make(X::Malloc, RAW, e->pos, coerce(ex(e->list[0], USIZE), USIZE, e->list[0]->pos, "the number of bytes"));
+        }
+        if (name == "reinterpret") {
+            if (n != 2) err("reinterpret takes a type and a pointer or an address: `reinterpret(*u8, p)`", e->pos);
+            const Type* to = rtype(e->list[0]);
+            Expr* v = ex(e->list[1]);
+            if (v->ty == UINT) v = concretize(v, e->list[1]->pos);
+            const Type* f = v->ty;
+            auto word = [&](const Type* t) { return t == USIZE || t == U64; };
+            if (!to->is_pointer() && !word(to))
+                err(cat("reinterpret gives a pointer, a `usize` or a `u64`, not a ", to->str()), e->list[0]->pos, "it is for memory; `as` converts values");
+            if (!f->is_pointer() && !word(f) && v->kind != X::IntLit)
+                err(cat("reinterpret takes a pointer, a `usize` or a `u64`, not a ", f->str()), e->list[1]->pos, "it is for memory; `as` converts values");
+            if (!f->is_pointer() && !to->is_pointer()) err("reinterpret is for pointers, and there is none here", e->pos, "`as` converts numbers");
+            if (holds_counted(f) || holds_counted(to)) err(cat("can't reinterpret ", f->str(), " as ", to->str()), e->pos, same_memory(f, to, false));
+            const Type *a = f->is(T::Opt) ? f->elem : f, *b = to->is(T::Opt) ? to->elem : to;
+            if (a->is(T::Ptr) && a->constant() && b->is(T::Ptr) && !b->constant())
+                err(cat("can't reinterpret ", f->str(), " as ", to->str()), e->pos, cat("what is `const` stays `const`", b == RAW ? "" : cat(": `", p.types.constant(b)->str(), "`")));
+            return make(X::Cast, to, e->pos, v);
+        }
+        if (name == "pin") {
+            if (n != 1) err("pin takes the object to keep", e->pos);
+            Expr* v = ex(e->list[0]);
+            if (v->ty->is(T::Opt) && v->ty->is_ref()) may_be_null(v, e->list[0]->pos);
+            if (!v->ty->is_class()) err(cat("pin takes an object, found ", v->ty->str()), e->list[0]->pos);
+            Expr* t = make(X::Ticket, RAW, e->pos, v);
+            t->flag = true;
+            return t;
+        }
+        if (name == "unpin") {
+            if (n != 1) err("unpin takes the rawptr that pin gave", e->pos);
+            Expr* v = ex(e->list[0]);
+            if (v->ty != RAW && !(v->ty->is(T::Opt) && v->ty->elem == RAW)) err(cat("unpin takes the rawptr that pin gave, found ", v->ty->str()), e->list[0]->pos);
+            return make(X::Unpin, VOID, e->pos, v);
         }
         if (n != 1) err("sizeof takes one type", e->pos);
         const Type* t = rtype(e->list[0]);
@@ -1901,6 +3235,9 @@ struct Checker {
     Stmt* st_assign(Node* s)
     {
         Expr* lhs = ex_raw(s->a);
+        auto used = uses.find(lhs);
+        if (used != uses.end() && used->second.calls) return assign_call(s, used->second);
+        lhs = change_place(lhs, s->pos);
         if (!lhs->lv) err("can't assign to this", s->pos);
         if (!lhs->mut) denied(lhs, s->pos);
         if (!lhs->mut)
@@ -2016,7 +3353,7 @@ struct Checker {
     Stmt* st_for(Node* s)
     {
         std::vector<Local*> locs;
-        if (s->c) {
+        if (s->c) {                                    // a range
             Expr* lo = ex(s->a);
             Expr* hi = ex(s->c);
             const Type* t;
@@ -2033,10 +3370,31 @@ struct Checker {
             f->local = locs[0];
             return f;
         }
-        Expr* v = deref_container(ex(s->a), s->a->pos);
+        Expr* v = deref_container(ex(s->a, s->a->kind == K::SliceOf ? just_read() : nullptr), s->a->pos);
         if (v->ty != STR && !v->ty->is(T::Slice) && !v->ty->is(T::Array))
             err(cat("can't loop over ", v->ty->str()), s->a->pos, "for a range of numbers write `for i in 0..n`");
-        Stmt* body = loop_again(s->b, {{s->name2.empty() ? "_" : s->name2, USIZE}, {s->name, v->ty == STR ? U8 : v->ty->elem}}, &locs);
+        const Type* et = v->ty == STR ? U8 : v->ty->elem;
+        Local* each = nullptr;
+        Expr* first = nullptr;
+        if (!s->list.empty()) {                        // `foreach (T x in xs)`: each element, and then x as a T
+            const Type* ty = rtype(s->list[0]);
+            if (ty == VOID) err("a variable can't be void", s->pos);
+            if (ty != et) {
+                p.locals.push_back(Local{"each", et, false});
+                each = &p.locals.back();
+                first = place(make(X::LocalRef, et, s->pos), true, false);
+                first->local = each;
+                first = coerce(first, ty, s->pos);
+                et = ty;
+            }
+        }
+        Stmt* body = loop_again(s->b, {{s->name2.empty() ? "_" : s->name2, USIZE}, {s->name, et}}, &locs);
+        if (each && locs[1]) {
+            Stmt* l = make_stmt(S::Let, s->pos, first);
+            l->local = locs[1];
+            body->list.insert(body->list.begin(), l);
+            locs[1] = each;
+        }
         Stmt* f = make_stmt(S::ForEach, s->pos, v, nullptr, body);
         f->local2 = locs[0], f->local = locs[1];
         return f;
@@ -2138,9 +3496,9 @@ struct Checker {
         const Decl* c = t->object()->decl;
         Decl* d = lookup_type_path(path, q->pos);
         if (d->kind != Decl::Class) err(cat("`", q->name, "` is not a class"), q->pos);
-        if (!std::count(d->line.begin(), d->line.end(), c))
+        if (std::none_of(d->heirs.begin(), d->heirs.end(), [&](const Decl* h) { return std::find(c->heirs.begin(), c->heirs.end(), h) != c->heirs.end(); }))
             err(cat("a ", c->name, " is never a ", d->name), q->pos, cat("`", d->name, "` doesn't come from `", c->name, "`"));
-        for (const Decl* x : d->line)
+        for (const Decl* x : d->kinds)
             if (has(x))
                 err(cat("`", q->name, "` is already handled by an earlier arm"), q->pos,
                     x != d ? cat("every ", d->name, " is a ", x->name, "; put `", q->name, "` first") : "");
@@ -2148,7 +3506,7 @@ struct Checker {
         arm.classes.push_back(d);
         if (!q->flag) return;
         if (q->names.size() != 1) err(cat("`", q->name, "` is one object, so the pattern gives it one name"), q->pos);
-        binds.push_back(Pre{q->names[0], p.types.named(d)});
+        binds.push_back(Pre{q->names[0], p.types.named(d, t->read_only())});
         what.push_back("");
     }
 
@@ -2223,7 +3581,7 @@ struct Checker {
     // ---- functions ----
     void function(Decl* f)
     {
-        mod = f->mod, cur_fn = f;
+        mod = f->mod, cur_fn = f, env = &f->env;
         cur_owner = f->has_recv ? find(f->mod->scope, f->recv) : nullptr;
         scopes.assign(1, {});
         loops = in_defer = 0;
@@ -2235,8 +3593,10 @@ struct Checker {
         };
         each_node(f->body, guard, elsewhere);
         Function fn{f, {}, nullptr};
+        self_local = nullptr;
         for (size_t i = 0; i < f->params.size(); i++)
             fn.params.push_back(declare(f->rfields[i].name, f->rfields[i].ty, false, f->params[i].pos));
+        if (cur_owner && cur_owner->kind == Decl::Class && f->self_kind != Decl::NoSelf) self_local = fn.params[0];
         fn.body = statements(f->body);
         const Type* fr = f->rret;
         if (fn.body->flag && fr != VOID && !(fr->is(T::Result) && fr->elem == VOID))

@@ -1,2 +1,2 @@
-// expect-error: `foreach` is reserved
+// expect-error: expected `(`
 fn main() { let xs = [1, 2]; foreach x in xs { println("{}", x); } }

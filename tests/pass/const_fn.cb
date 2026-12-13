@@ -1,0 +1,67 @@
+// SPEC K-38, K-39: a `const fn` changes nothing of its object, except what is `mutable`.
+struct Pt { x: i32, y: i32 }
+fn Pt.move(self: *Pt) { self.x += 100; }
+fn Pt.sum(self) -> i32 { return self.x + self.y; }
+class Shape {
+    mutable looks: i32 = 0,
+    mutable at: Pt = Pt{x: 1, y: 2},
+    mutable last: [2]i32 = [0, 0],
+public:
+    size: i32 = 3,
+    immutable mutable hits: i32 = 0,
+    other: ?Shape = nullptr,
+    virtual const fn area(self) -> i32;
+    const virtual fn name(self) -> str { return "shape"; }
+    virtual fn grow(self) { self.size += 1; }
+    public const fn look(self) -> i32 {
+        self.looks += 1;
+        self.hits += self.area();
+        self.at.x = 7;
+        self.at.move();
+        self.last[1] = self.size;
+        let p = &self.last[0];
+        *p = Shape.twice(self);
+        return self.twice() + self.at.sum() + self.half;
+    }
+    const fn twice(self) -> i32 { return self.area() * 2; }
+    const fn tell(self) { println("{} {}", self.name(), self); }
+    const fn same(self, o: Shape) -> bool { return self == o && o == self && self != nullptr; }
+    const fn touch(self) { let o = self.other; if o != nullptr { o.size = 50; o.grow(); } }       // another object
+    property half: i32 { const get { self.looks += 1; return self.size / 2; } set(h) { self.size = h * 2; } }
+    property seen = looks;
+}
+class Square : Shape {
+public:
+    const override fn area(self) -> i32 { self.seen += 1; return self.size * self.size; }
+    final override const fn name(self) -> str { return Shape.name(self); }
+    override const fn grow(self) { }                        // may promise more than it has to
+    const fn calm(self) { self.grow(); }
+}
+// Functions that are taken over keep their promise here too.
+class Tile like Shape {
+    n: i32 = 4, mutable marks: i32 = 0, mutable spot: Pt = Pt{x: 0, y: 0}, mutable two: [2]i32 = [0, 0],
+public:
+    other: ?Shape = nullptr,
+    mutable hits: i32 = 0,
+    property Shape.size { const get { return self.n * 10; } set(s) { self.n = s / 10; } }
+    property Shape.looks = marks;
+    property Shape.at = spot;
+    property Shape.last = two;
+    const override fn area(self) -> i32 { return (self as const Shape).size; }
+}
+fn main() {
+    let s = new Square{};
+    println("{}", s.look());
+    s.tell();
+    println("{} {}", s.same(s), s.same(new Square{}));
+    s.other = new Square{size: 1};
+    s.touch();
+    s.calm();
+    let o = s.other;
+    if o != nullptr { println("{} {}", o.size, s.size); }
+    let t = new Tile{};
+    println("{}", t.look());
+    t.tell();
+    let f = Shape.twice;
+    println("{} {}", f(s), f(t));
+}

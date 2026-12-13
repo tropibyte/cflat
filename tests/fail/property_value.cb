@@ -1,0 +1,3 @@
+// expect-error: expected the field that it names
+class A { property w = 3; }
+fn main() { }

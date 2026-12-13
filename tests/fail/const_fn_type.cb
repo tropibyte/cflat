@@ -1,0 +1,4 @@
+// expect-error: type mismatch: expected fn(const Page), found fn(Page)
+class Page { public: n: i32 = 0, nums: [3]i32 = [1, 2, 3], immutable fixed: [2]i32 = [4, 5] }
+fn change(p: Page) { p.n = 1; }
+fn main() { let f: fn(const Page) = change; }

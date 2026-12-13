@@ -1,0 +1,162 @@
+// SPEC K-31 to K-36: a class answers as other classes, without having their fields.
+struct Pt { x: i32, y: i32 }
+class Tag { public: n: i32, ~Tag() { println("(tag {} is gone)", self.n); } }
+class Shape { public: name: str, virtual fn area(self) -> f64; fn show(self) { println("{} {.2}", self.name, self.area()); } }
+class Rectangle : Shape {
+    immutable changes: i32 = 0,
+public:
+    w: f64, h: f64,
+    override fn area(self) -> f64 { return self.w * self.h; }
+    fn grow(self, by: f64) { self.w += by; self.h += by; self.changes += 1; }
+    property around: f64 { get { return 2.0 * (self.w + self.h); } set(a) { self.w = a / 4.0; self.h = a / 4.0; } }
+    property wide = w;
+    fn unit() -> Rectangle { return new Rectangle{name: "unit", w: 1.0, h: 1.0}; }
+    virtual fn kind(self) -> str { return "rectangle"; }
+    fn count(self) -> i32 { return self.changes; }
+    ~Rectangle() { println("(rectangle {} is gone)", self.name); }
+}
+class Rhombus : Shape {
+public:
+    side: f64,
+    angle: f64,
+    virtual fn skew(self, a: f64) { self.angle = a; }
+    override fn area(self) -> f64 { return self.side * self.side; }
+    virtual fn kind(self) -> str { return "rhombus"; }
+    fn tip(self) -> str { if self.angle == 90.0 { return "flat"; } return "tipped"; }
+}
+class Square : Shape like Rectangle, Rhombus {
+    const angle: f64 = 90.0,
+    immutable changes: i32 = 10,
+public:
+    side: f64,                                                  // answers for Rhombus.side as well
+    property Rectangle.w = side;
+    property Rectangle.h = side;
+    property immutable Rhombus.angle = angle;
+    override fn skew(self, a: f64) { println("a Square can't be skewed"); }
+    override fn area(self) -> f64 { return Rectangle.area(self); }
+    override fn kind(self) -> str { return "square"; }          // replaces both
+    ~Square() { println("(square {} is gone)", self.name); }
+}
+class Tile : Square { public: color: str = "red", override fn area(self) -> f64 { return Square.area(self) + 0.5; } }
+
+// Answers with functions, and is no Shape's child. It gets Rectangle's version of `area` and `kind`.
+class Screen like Rectangle {
+    pixels: [2]i32 = [640, 480],
+    changes: i32 = 0,
+    title: str = "screen",
+public:
+    property Rectangle.w { get { return self.pixels[0] as f64; } set(w) { self.pixels[0] = w as i32; } }
+    property Rectangle.h { get { return self.pixels[1] as f64; } set(h) { self.pixels[1] = h as i32; } }
+    property Shape.name = title;
+}
+// Like a class that is like others itself: it answers for those through it.
+class Photo like Square {
+public:
+    side: f64 = 3.0, name: str = "photo", angle: f64 = 90.0, changes: i32 = 100,
+    override fn kind(self) -> str { return "photo"; }
+}
+
+// Fields of every sort, where the answers lie in different places.
+class Box { public: at: Pt, nums: [3]i32, tag: ?Tag, list: []i32, act: fn(i32) -> i32, fn first(self) -> i32 { return self.nums[0]; } }
+class Crate like Box {
+    pad: [7]u8 = zero, place: Pt = Pt{x: 1, y: 2}, more: [3]i32 = [7, 8, 9], mark: ?Tag = nullptr, slots: []i32 = zero, f: fn(i32) -> i32 = neg,
+public:
+    property Box.at = place; property Box.nums = more; property Box.tag = mark; property Box.list = slots; property Box.act = f;
+}
+fn neg(n: i32) -> i32 { return -n; }
+fn same(n: i32) -> i32 { return n; }
+fn Pt.move(self: *Pt) { self.x += 100; }
+
+fn use_box(b: Box) {
+    b.at.x = 50;
+    b.at.move();
+    b.nums[1] += 5;
+    let p = &b.nums[2];
+    *p *= 2;
+    b.tag = new Tag{n: b.nums[2]};
+    b.tag = new Tag{n: b.nums[1]};
+    b.list = alloc(i32, 2);
+    b.list[1] = 4;
+    b.act = same;
+    let t = b.tag;
+    if t != nullptr { println("{} {} {} {} {} {}", b.at, b.nums, t.n, b.list, b.act(3), b.first()); }
+    foreach (var n in b.nums[1..]) { print("{} ", n); }
+    println("");
+}
+
+fn total(rs: const []Rectangle) -> f64 { var t = 0.0; for r in rs { t += r.w + r.h; } return t; }
+fn what(s: Shape) -> str {
+    match s {
+        Tile(t) => { return t.color; }
+        Square => { return "square"; }
+        Rhombus => { return "rhombus"; }
+        Rectangle(r) => { return r.kind(); }
+        _ => { return "?"; }
+    }
+}
+
+fn main() {
+    let s = new Square{name: "sq", side: 2.0};
+    let r: Rectangle = s;
+    let q: Rhombus = s;
+    println("{} {} {} {}", r.w, r.h, q.side, q.angle);
+    r.w = 5.0;
+    r.h += 1.0;
+    println("{} {} {} {} {}", s.side, r.w, s.w, s.h, s.angle);
+    r.grow(1.0);
+    s.grow(1.0);
+    println("{} {} {}", s.side, s.count(), r.count());
+    s.around = 12.0;
+    r.around += 4.0;
+    r.wide += 0.5;
+    s.wide += 0.5;
+    println("{} {} {}", s.around, s.side, r.wide);
+    q.skew(3.0);
+    s.skew(3.0);
+    println("{} {} {} {}", q.kind(), r.kind(), q.tip(), s.tip());
+    s.show();
+    r.show();
+    println("{} {} {}", r == s, s == q, r as Shape == q as Shape);
+    let p = &r.h;
+    *p = 1.5;
+    println("{} {} {}", s, r, q);
+
+    println("-- a child of one that is like others");
+    let t = new Tile{name: "tile", side: 3.0};
+    let tr: Rectangle = t;
+    tr.w += 1.0;
+    println("{} {} {} {}", t.side, tr.area(), tr.kind(), t.angle);
+
+    println("-- answered by functions");
+    let w = new Screen{};
+    let wr: Rectangle = w;
+    println("{} {} {} {} {}", wr.w, w.h, wr.area(), wr.kind(), wr.name);
+    wr.w = 800.0;
+    wr.h -= 30.0;
+    wr.grow(10.0);
+    w.grow(1.0);
+    println("{} {}", w, w.around);
+    (w as Shape).name = "monitor";
+    w.show();
+
+    println("-- like a class that is like others");
+    let f = new Photo{};
+    let fr: Rectangle = f;
+    let fs: Square = f;
+    fr.w = 7.0;
+    fs.side += 1.0;
+    println("{} {} {} {} {} {}", f.side, fr.h, fs.area(), fr.kind(), f.tip(), fr.count());
+
+    println("-- together");
+    let all: [5]Rectangle = [s, t, w, f, Rectangle.unit()];
+    println("{}", total(all[..]));
+    for x in all { print("{} ", what(x)); }
+    println("");
+    match r { Rhombus(x) => { println("also a rhombus of {}", x.side); } _ => { } }
+    match Rectangle.unit() { Rhombus => { println("no"); } _ => { println("and that isn't"); } }
+
+    println("-- fields of every sort");
+    use_box(new Crate{});
+    use_box(new Box{at: Pt{x: 0, y: 0}, nums: [1, 2, 3], tag: nullptr, list: zero, act: neg});
+    println("-- end");
+}

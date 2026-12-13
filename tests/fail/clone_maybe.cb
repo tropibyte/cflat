@@ -1,0 +1,4 @@
+// expect-error: `p` may be nullptr
+class Page { public n: i32 = 0 }
+fn f(p: ?Page) { p.clone(); }
+fn main() { }

@@ -1,0 +1,2 @@
+// expect-error: the format string has 2 placeholder(s) but 1 value(s) were given
+fn main() { let s = format("{} {}", 1); }

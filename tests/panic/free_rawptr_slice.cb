@@ -1,0 +1,2 @@
+// expect-panic: this leads to memory that was freed
+fn main() { let s = alloc(i32, 3); let p = s.ptr as rawptr; free(p); println("{}", s[0]); }

@@ -1,0 +1,4 @@
+// expect-error: type mismatch: expected ?Page, found ?const Page
+class Page { }
+fn f(p: ?const Page) { let q: ?Page = p; }
+fn main() { }

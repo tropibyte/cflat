@@ -15,7 +15,7 @@ python3 cbc.py examples/hello.cb            # compile to ./hello (-o names it so
 python3 cbc.py run examples/hello.cb        # compile, then run
 python3 cbc.py c examples/hello.cb          # show the generated C
 lib/build/cbi examples/hello.cb             # run it without compiling; lib/README.md says how to build cbi
-python3 tests/run_tests.py                  # 194 tests; add --cc clang to use clang
+python3 tests/run_tests.py                  # 272 tests; add --cc clang to use clang
 ```
 
 On Windows use clang (Visual Studio's "C++ Clang tools" component, or the LLVM installer) or MinGW gcc:
@@ -64,7 +64,8 @@ fn main() -> !ParseError {
 | pointer arithmetic, arrays that decay | `*T` points at exactly one thing; `[]T` slices carry their length and are bounds-checked; `[N]T` arrays are values |
 | any pointer can be `NULL` | `*T` never is; `?*T` may be `nullptr`, and the compiler insists on a check before it is used |
 | `new` and `delete`, `shared_ptr` | `new Card{name: "Home"}` is counted and ends by itself; `free(card)` ends it now, and every other reference becomes `nullptr` |
-| `malloc` and `goto cleanup` | `alloc(T, n)` returns a zeroed `[]T`; `defer free(buf);` runs on every way out |
+| `malloc`, and a `free` on every way out | `alloc(T, n)` returns a zeroed `[]T` that is counted too: it goes with the last slice of it, and using it after a `free` traps |
+| managing memory by hand | when you say so: `unmanaged alloc(T, n)`, or `unmanaged;` at the top of a file |
 | `switch` with fallthrough | `match` on tagged enums, error unions and integers; missing cases are compile errors |
 | `errno`, -1, NULL returns | `T ! E` error unions with `try`, `catch` and `match`; ignoring one is a compile error |
 | `printf("%d", x)` with unchecked varargs | `println("{} {x} {.2}", a, b, c)`, checked at compile time; structs and enums print themselves |
@@ -78,15 +79,22 @@ fn main() -> !ParseError {
 - **Items:** `fn`, `struct`, `enum` (variants may carry fields), `class`, `const`, `var` (globals), `import`, `extern`, `pub`.
 - **Methods:** `fn Vec2.len(self) -> f64`; `self: *Vec2` for methods that change their receiver;
   no `self` for associated functions called as `Vec2.new(...)`.
-- **Classes:** `class Button : Control` has one parent; `virtual` and `override` functions; `match part { Button(b) => ... }` finds out what an object is. Fields and functions are private unless `public:` says otherwise; `new Card{...}`; the destructor `~Card()`;
+- **Classes:** `class Button : Control` has one parent; `virtual` and `override` functions; `match part { Button(b) => ... }` finds out what an object is.
+  `class Square : Shape like Rectangle, Rhombus` answers as all three, with the fields of one; `property Rectangle.w = side;` says how, and `property size: f64 { get { } set(s) { } }` works things out. Fields and functions are private unless `public:` says otherwise; `new Card{...}`; the destructor `~Card()`;
   `immutable` (others can only read it), `const` (set once), `friend Editor;` and `mutable(Painter) color: str` for whom the class trusts.
+  `final immutable` and `final override fn` are closed to children; a `const fn` changes nothing of its object, except fields that are `mutable`.
+  `const Card` is a reference that only reads, `const []i32` a slice and `const *Pt` a pointer, and nothing casts that away.
+  `part as ?Button` is `nullptr` if it isn't one; `card.clone()` copies an object, and `clone(from) { }` says what the copy gets of its own.
+- **Generics:** `class List<T> { }`, `struct Pair<A, B> { }`, `fn largest<T>(xs: const []T) -> T`; `new List<i32>{}`, and `largest(numbers[..])` finds its types by itself. See `examples/generics`.
 - **Types:** primitives above; `*T`, `[]T`, `[N]T`, `T ! E` (error union), `!E` (no value, or an error),
   `fn(A) -> R` (a function), and `?*T`, `?fn(A) -> R`, `?Card` (or `nullptr`).
 - **Statements:** `let`, `var`, `if`/`else`, `while`, `do { } while c;`, `do { } until c;`, `loop { }`, `loop n { }`, `loop n as i { }`,
-  `for i in 0..n`, `for x in xs`, `for i, x in xs`, `match`,
+  `for i in 0..n`, `for x in xs`, `for i, x in xs`, `foreach (var x in xs)`, `match`,
   `defer`, `break`, `continue`, `return`, `return err e`.
-- **Builtins:** `print`, `println`, `panic` (format strings), `assert`, `alloc(T, n)`, `free(slice)` and `free(object)`, `sizeof(T)`.
-- **Format placeholders:** `{}` any value, `{x}` hex, `{c}` character, `{.N}` float with N decimals; `{{` and `}}` for braces.
+- **C's `void*`** is `rawptr`. `object as rawptr` is a ticket that C can hand back, and `data as ?Card` looks it up.
+- **Web pages:** `web/cflat.js` runs C♭ in a page, and `cbc web app.cb` compiles it for one. See [web/README.md](web/README.md).
+- **Builtins:** `print`, `println`, `panic` (format strings), `format` (the same, as a `str`), `assert`, `alloc(T, n)` and `unmanaged alloc(T, n)`, `free(slice)` and `free(object)`, `malloc(n)` (bytes, as a `rawptr`) and `free(rawptr)`, `sizeof(T)`, `reinterpret(T, p)`, `pin(object)`, `unpin(ticket)`.
+- **Format placeholders:** `{}` any value, `{x}` hex, `{c}` character, `{s}` bytes as text, `{.N}` float with N decimals; `{{` and `}}` for braces.
 - **`main`** may return nothing, `i32`, `!E` or `i32 ! E` (an error prints `error: ...` and exits 1), and may take `args: []str`.
 - **Order:** operands and arguments are evaluated left to right, always.
 - **Exit codes:** a panic exits 101 with `panic at file.cb:line: message` on stderr.
@@ -97,10 +105,11 @@ fn main() -> !ParseError {
 cbc.py               the command line (Python 3.8+, no dependencies)
 cflat/syntax.py      source text -> syntax tree
 cflat/check.py       syntax tree -> typed tree; finds every compile error
+cflat/members.py     the part of it for classes: parents, `like`, properties, virtual functions
 cflat/tree.py        the typed tree: what a checked program consists of
 cflat/types.py       the types, and their arithmetic
 cflat/emit_c.py      typed tree -> C; the only file that knows C
-examples/            hello, classes, controls, shapes, errors, memory, interop, modules/, windows/
+examples/            hello, classes, controls, squares, shapes, errors, memory, interop, modules/, windows/
 tests/pass/          programs whose output must match, backing rules in SPEC.md
 tests/fail/          programs that must not compile, each with the expected error
 tests/panic/         programs that must trap at run time, each with the expected message
@@ -115,14 +124,14 @@ DESIGN.md            why it's shaped this way, and where it could go (CSHW, web,
 
 ## Status
 
-- 194 of 194 tests pass with gcc 13 and clang 18 on Linux, and the generated C
+- 272 of 272 tests pass with gcc 13 and clang 18 on Linux, and the generated C
   compiles without warnings.
-- The tests of the language pass as 64-bit Windows programs, built with MinGW gcc and run under Wine 11. So does
-  `examples/windows/hello_win32.cb`, message box included.
-- With `cbi` built, the suite runs every program both ways and compares the two checkers: 559 checks. Interpreted
+- The tests of the language passed as 64-bit Windows programs, built with MinGW gcc and run under Wine 11, and so did
+  `examples/windows/hello_win32.cb`, message box included. Since `alloc` is counted they have been built that way, but not run.
+- With `cbi` built, the suite runs every program both ways and compares the two checkers: 794 checks. Interpreted
   programs run 3 to 11 times slower than compiled ones, and start in a few milliseconds.
 - The suite passes through the WebAssembly build too (in Node), and `tests/web/index.html` passes in Chrome.
-- Known gaps in v0: there are no lists or maps yet, and `like` and `property` are only a plan (DESIGN.md section 20 has the plan);
-  objects that refer to each other in a ring stay until `free` breaks it (SPEC K-9); slicing a `let` array yields a writable slice;
+- Known gaps in v0: there are no lists or maps yet (DESIGN.md section 20 has the plan);
+  objects or memory that refer to each other in a ring stay until `free` breaks it (SPEC K-9); slicing a `let` array yields a writable slice;
   nothing checks an `extern` declaration against its header; a panic exits without running `defer`s; `usize`
   is assumed to be 64 bits.

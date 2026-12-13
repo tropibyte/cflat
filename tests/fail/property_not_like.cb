@@ -1,0 +1,4 @@
+// expect-error: `A` isn't like `P`
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A { w: i32 = 1, property P.w = w; }
+fn main() { }

@@ -1,0 +1,77 @@
+// SPEC K-40 to K-42: `const Name` is a reference that the object can't be changed through.
+class Shape { public: name: str = "shape", virtual const fn area(self) -> i32 { return 0; } }
+class Square : Shape {
+public:
+    side: i32 = 2, nums: [3]i32 = [1, 2, 3], next: ?Square = nullptr,
+    mutable looks: i32 = 0, mutable marks: [2]i32 = [0, 0],
+    final override const fn area(self) -> i32 { return self.side * self.side; }
+    const fn me(self) -> const Square { return self; }                         // hands out what only reads
+    const fn tell(self) {
+        let me = self;                                                         // a `const Square`, without saying so
+        show(me);
+        show(self);
+        me.looks += 1;                                                         // it is `mutable`
+        let s = me.marks[..];
+        s[1] += 5;
+    }
+    fn grow(self) {
+        let me = self;                                                         // a plain Square: this is no `const fn`
+        me.side += 1;
+        let only: const Square = self;                                         // `const` where it is asked for
+        var at: const Square = self;                                           // this one can refer to another object later
+        at = new Square{side: 9};
+        const it = self;                                                       // fixes the variable, as `let` does
+        it.side += 1;
+        println("{} {} {}", only.side, at.side, only == me);
+    }
+}
+class Tile like Square { public: n: i32 = 5, mutable looks: i32 = 0, mutable marks: [2]i32 = [0, 0], next: ?Square = nullptr, name: str = "tile",
+    property Square.side { const get { return self.n; } set(s) { self.n = s; } } property Square.nums { const get { return [7, 8, 9]; } } }
+class Keeper {
+public:
+    all: []?const Shape = zero,
+    last: ?const Shape = nullptr,
+    fn keep(self, s: const Shape) { self.last = s; let room = alloc(?const Shape, 2); room[1] = s; self.all = room; }
+}
+struct Pair { a: const Shape, b: ?const Square }
+fn show(s: const Shape) { println("{} {} {}", s.name, s.area(), s); }
+fn total(ss: const []const Shape) -> i32 { var t = 0; for s in ss { t += s.area(); } return t; }
+fn find(s: const Shape) -> ?const Square { match s { Square(q) => { return q; } _ => { return nullptr; } } }
+fn risky(s: const Square, ok: bool) -> const Square ! str { if ok { return s; } return err "no"; }
+fn run(f: fn(const Shape), s: const Shape) { f(s); }
+
+fn main() {
+    let q = new Square{};
+    q.tell();
+    q.grow();
+    q.me().tell();
+    println("{} {}", q, q.me() == q);
+    let c: const Square = q;
+    println("{} {} {} {}", c == q, q == c, c as const Shape == q, c != nullptr);
+    let xs: [3]const Shape = [q, c, new Shape{}];
+    println("{} {}", total(xs[..]), xs);
+    let f = find(c);
+    if f != nullptr { println("{} {}", f.side, f.nums[1]); for n in f.nums { print("{} ", n); } println(""); }
+    let copy = c.nums;                                                         // a copy can be sliced
+    println("{}", copy[1..]);
+    let p = Pair{a: c, b: nullptr};
+    println("{} {}", p, p.b == nullptr);
+    let none = new Square{side: 1};
+    println("{} {}", (risky(c, true) catch none).side, (risky(c, false) catch none).side);
+    run(show, q);
+    let k = new Keeper{};
+    k.keep(c);
+    println("{}", k);
+    q.next = new Square{side: 30};
+    let n = c.next;
+    if n != nullptr { n.side += 1; println("{}", n.area()); }                  // another object, which isn't `const`
+    let t: const Square = new Tile{};
+    println("{} {} {}", t.side, t.area(), t.nums[2]);
+    t.tell();
+    var v: ?const Square = q;
+    let pv = &v;
+    *pv = nullptr;
+    println("{}", v == nullptr);
+    free(q);                                                                   // whoever can change it can end it
+    println("{} {}", c == nullptr, c);
+}

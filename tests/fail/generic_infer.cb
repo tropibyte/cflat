@@ -1,0 +1,3 @@
+// expect-error: can't tell what `T` is in `make`
+fn make<T>() -> ?*T { return nullptr; }
+fn main() { let p = make(); }

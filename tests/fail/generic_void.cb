@@ -1,0 +1,4 @@
+// expect-error: `f` can't be used with void
+fn f<T>(a: fn() -> T) { }
+fn g() { }
+fn main() { f(g); }

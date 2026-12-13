@@ -1,0 +1,3 @@
+// expect-error: `A` needs itself with ever bigger types, without end
+class A<T> { next: ?A<A<T>> = nullptr }
+fn main() { let a = new A<i32>{}; }

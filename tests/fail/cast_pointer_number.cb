@@ -1,0 +1,2 @@
+// expect-error: can't cast *i32 to usize
+fn main() { var n: i32 = 1; let p = (&n) as usize; }

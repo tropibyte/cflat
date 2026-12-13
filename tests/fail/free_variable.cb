@@ -1,0 +1,2 @@
+// expect-error: this isn't memory from malloc
+fn main() { var n: i32 = 1; free((&n) as rawptr); }

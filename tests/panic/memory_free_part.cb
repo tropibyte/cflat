@@ -1,0 +1,5 @@
+// expect-panic: free: this slice is not one that alloc returned
+fn main() {
+    let a = alloc(i32, 4);
+    free(a[1..]);
+}

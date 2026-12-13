@@ -1,0 +1,5 @@
+// expect-error: has to take and return the same
+class P { public: virtual fn go(self) -> i32 { return 1; } }
+class Q { public: virtual fn go(self) -> str { return ""; } }
+class A like P, Q { public: override fn go(self) -> i32 { return 2; } }
+fn main() { }

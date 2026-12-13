@@ -8,6 +8,7 @@ compile the output yet, because it lacks those two extensions.
 
     python3 cbc.py       prog.cb [-o prog]    build an executable
     python3 cbc.py run   prog.cb [args...]    build and run
+    python3 cbc.py web   prog.cb [-o prog.js] compile it for a web page
     python3 cbc.py c     prog.cb              print the generated C
     python3 cbc.py tree  prog.cb              print the typed tree
 
@@ -26,6 +27,7 @@ from cflat.check import check
 from cflat.dump import dump
 from cflat.emit_c import SEMANTIC_FLAGS, write_c
 from cflat.syntax import CompileError, format_error
+from cflat.web import MARK, build_wasm, built_in, make_js, write_web
 
 # The C compiler's remarks about the generated code are useful when they point at a bug in cbc or at a dangling
 # pointer. The ones turned off here are about ordinary C♭: a variable never read, `x == x`, an unused result.
@@ -71,13 +73,13 @@ def build(csrc, out, cc):
         return True
 
 
-def compile_file(path, write=write_c):
-    """What `write` makes of the program at path, and the full paths of its source files."""
+def compile_file(path, write=write_c, **options):
+    """What `write` makes of the program at path, and the full paths of its source files. options: for check()."""
     box = {}
 
     def work():
         try:
-            program = check(path)
+            program = check(path, **options)
             box['ok'] = write(program), {os.path.abspath(m.path) for m in program.modules.values()}
         except RecursionError:
             box['err'] = CompileError(f"`{path}` is nested too deeply for cbc")
@@ -94,6 +96,31 @@ def compile_file(path, write=write_c):
     return box['ok']
 
 
+def web(a):
+    """cbc web"""
+    out = a.output or os.path.splitext(os.path.basename(a.file))[0] + '.js'
+    try:
+        (csrc, about), _ = compile_file(a.file, lambda p: write_web(p, next(iter(p.modules.values()))), built_in=built_in(), need_main=False)
+        if os.path.exists(out):
+            with open(out, encoding='utf-8', errors='replace') as f:
+                if not f.read(len(MARK)) == MARK:
+                    raise CompileError(f"`{out}` is there already, and `cbc web` didn't make it", note="choose another name with -o")
+    except CompileError as e:
+        sys.stderr.write(format_error(e) + '\n')
+        return 1
+    if a.emit_c:
+        with open(a.emit_c, 'w', encoding='utf-8') as f:
+            f.write(csrc)
+    wasm, problem = build_wasm(csrc)
+    if problem:
+        sys.stderr.write(f"cbc: {problem}\n")
+        return 2
+    with open(out, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(make_js(wasm, about))
+    print(f"{out}: {(os.path.getsize(out) + 1023) // 1024} KB")
+    return 0
+
+
 def main(argv=None):
     for stream in (sys.stdout, sys.stderr):        # Windows may pick an encoding that has no `♭`
         if hasattr(stream, 'reconfigure'):
@@ -108,6 +135,10 @@ def main(argv=None):
     r = sub.add_parser('run', help='compile and run', usage='cbc run [--cc CC] file [--cc CC] [--] [args ...]')
     r.add_argument('file')
     r.add_argument('args', nargs='*', help="the program's arguments; put -- before them if they start with --cc")
+    w = sub.add_parser('web', help='compile to a .js file for a web page')
+    w.add_argument('file')
+    w.add_argument('-o', '--output')
+    w.add_argument('--emit-c', metavar='PATH', help='also write the generated C here')
     c = sub.add_parser('c', help='print the generated C')
     c.add_argument('file')
     t = sub.add_parser('tree', help='print the typed tree, for comparing checkers')
@@ -115,7 +146,7 @@ def main(argv=None):
     for p in (b, r):
         p.add_argument('--cc', help='the C compiler to use (default: $CC, or the first of cc, gcc and clang)')
     argv, rest = list(sys.argv[1:] if argv is None else argv), []
-    if argv and argv[0] not in ('build', 'run', 'c', 'tree', '-h', '--help'):
+    if argv and argv[0] not in ('build', 'run', 'web', 'c', 'tree', '-h', '--help'):
         argv.insert(0, 'build')                    # compiling is what cbc does unless told otherwise
     if argv[:1] == ['run']:                        # what follows the file is the program's, so argparse never sees it
         k = 1
@@ -129,6 +160,8 @@ def main(argv=None):
             a.cc, a.args = a.args[1], a.args[2:]
         elif rest and rest[0].startswith('--cc='):      # --cc also works right after the file name
             a.cc, a.args = a.args[0][len('--cc='):], a.args[1:]
+    if a.cmd == 'web':
+        return web(a)
     try:
         csrc, sources = compile_file(a.file, dump if a.cmd == 'tree' else write_c)
         out = None

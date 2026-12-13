@@ -1,0 +1,6 @@
+// expect-error: `A` has two answers for `P.w`
+class P { public: w: i32 = 1 }
+class B like P { public: b: i32 = 1, property P.w = b; }
+class C like P { public: c: i32 = 1, property P.w = c; }
+class A like B, C { public: b: i32 = 1, c: i32 = 2 }
+fn main() { }

@@ -1,0 +1,3 @@
+// expect-error: unknown function `delete`
+class Page { }
+fn main() { let p = new Page{}; delete(p); }

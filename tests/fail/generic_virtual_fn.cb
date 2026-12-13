@@ -1,0 +1,3 @@
+// expect-error: a virtual function can't be generic
+class A { virtual fn f<T>(self, x: T) { } }
+fn main() { }

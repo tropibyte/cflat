@@ -1,0 +1,3 @@
+// expect-error: can't cast const Page to Page
+class Page { n: i32 = 0, public const fn f(self) { (self as Page).n = 1; } }
+fn main() { }

@@ -1,0 +1,5 @@
+// expect-error: `f` is `const`, so it can't change `Page.at`
+struct Pt { x: i32 }
+fn Pt.move(self: *Pt) { self.x += 1; }
+class Page { at: Pt = Pt{x: 1}, public const fn f(self) { self.at.move(); } }
+fn main() { }

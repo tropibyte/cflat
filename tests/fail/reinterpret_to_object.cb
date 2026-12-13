@@ -1,0 +1,4 @@
+// expect-error: can't reinterpret rawptr as *Page
+class Page { public n: i32 = 0 }
+fn f(p: rawptr) { let q = reinterpret(*Page, p); }
+fn main() { }

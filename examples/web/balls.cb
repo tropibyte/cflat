@@ -1,0 +1,90 @@
+// A page with a compiled program: python3 cbc.py web examples/web/balls.cb -o examples/web/balls.js
+// and then open balls.html. Every ball can hit every other one, which is a lot of computing for each picture.
+import page;
+import canvas;
+extern "math.h" fn sqrt(x: f64) -> f64;
+
+struct Ball { x: f64, y: f64, dx: f64, dy: f64, r: f64, color: usize }
+const COLORS: [4]str = ["#2b5fd9", "#d9822b", "#2f9e6e", "#c2417c"];
+var balls: [1500]Ball = zero;
+var count: usize = 300;
+var frames = 0;
+var since = 0.0;
+
+fn main() {
+    for i in 0..balls.len {
+        balls[i] = Ball{
+            x: page.random() * 900.0, y: page.random() * 500.0,
+            dx: page.random() * 2.0 - 1.0, dy: page.random() * 2.0 - 1.0,
+            r: 3.0 + page.random() * 5.0, color: i % COLORS.len,
+        };
+    }
+    since = page.now();
+    page.on("#stage", "click", push);
+    page.every_frame(step);
+}
+
+pub fn more(n: i32) {
+    let wanted = count as i32 + n;
+    if wanted >= 100 && wanted <= balls.len as i32 { count = wanted as usize; }
+    page.set_text("#count", format("{} balls", count));
+}
+
+fn Ball.move(self: *Ball, w: f64, h: f64) {
+    self.x += self.dx;
+    self.y += self.dy;
+    if self.x < self.r { self.x = self.r; self.dx = -self.dx; }
+    if self.y < self.r { self.y = self.r; self.dy = -self.dy; }
+    if self.x > w - self.r { self.x = w - self.r; self.dx = -self.dx; }
+    if self.y > h - self.r { self.y = h - self.r; self.dy = -self.dy; }
+}
+
+// Two balls that touch swap the speed they have towards each other.
+fn hit(a: *Ball, b: *Ball) {
+    let x = b.x - a.x;
+    let y = b.y - a.y;
+    let near = a.r + b.r;
+    let square = x * x + y * y;
+    if square >= near * near || square == 0.0 { return; }
+    let far = sqrt(square);
+    let nx = x / far;
+    let ny = y / far;
+    let swap = (b.dx - a.dx) * nx + (b.dy - a.dy) * ny;
+    if swap < 0.0 {
+        a.dx += swap * nx; a.dy += swap * ny;
+        b.dx -= swap * nx; b.dy -= swap * ny;
+    }
+    let apart = (near - far) / 2.0;
+    a.x -= nx * apart; a.y -= ny * apart;
+    b.x += nx * apart; b.y += ny * apart;
+}
+
+fn step() {
+    canvas.use("#stage");
+    for i in 0..count { for k in i + 1..count { hit(&balls[i], &balls[k]); } }
+    canvas.clear();
+    for i in 0..count {
+        balls[i].move(canvas.width(), canvas.height());
+        let b = &balls[i];
+        canvas.color(COLORS[b.color]);
+        canvas.circle(b.x, b.y, b.r);
+    }
+    frames += 1;
+    let now = page.now();
+    if now - since > 1000.0 {
+        page.set_text("#speed", format("{.0} pictures a second", frames as f64 * 1000.0 / (now - since)));
+        frames = 0;
+        since = now;
+    }
+}
+
+fn push() {
+    canvas.use("#stage");
+    for i in 0..count {
+        let b = &balls[i];
+        let x = b.x - canvas.mouse_x();
+        let y = b.y - canvas.mouse_y();
+        let far = sqrt(x * x + y * y) + 1.0;
+        if far < 150.0 { b.dx += x / far * 4.0; b.dy += y / far * 4.0; }
+    }
+}

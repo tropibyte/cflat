@@ -1,0 +1,3 @@
+// expect-error: unknown type `U`
+fn f<T>(x: T) -> U { }
+fn main() { f(1); }

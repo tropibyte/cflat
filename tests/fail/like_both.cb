@@ -1,0 +1,6 @@
+// expect-error: `P` and `Q` both bring a function `go`
+class R { public: virtual fn go(self) { } }
+class P : R { public: override fn go(self) { } }
+class Q : R { public: override fn go(self) { } }
+class A like P, Q { }
+fn main() { }

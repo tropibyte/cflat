@@ -1,0 +1,3 @@
+// expect-error: a function can't be `virtual` and `final`
+class A { public: virtual final fn close(self) { } }
+fn main() { }

@@ -1,0 +1,3 @@
+// expect-error: `f` needs its types, as in `f<i32>`
+fn f<T>(a: T) { }
+fn main() { let g = f; }

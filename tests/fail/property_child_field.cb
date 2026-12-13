@@ -1,0 +1,4 @@
+// expect-error: `P`, which `A` comes from, already has a property `v`
+class P { property v: i32 { get { return 1; } } }
+class A : P { v: i32 = 2 }
+fn main() { }

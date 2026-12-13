@@ -1,0 +1,79 @@
+// SPEC K-46 to K-48: clone().
+struct Pt { x: i32, y: i32 }
+class Tag { public: n: i32 = 0 }
+class Card {
+    secret: i32 = 1,
+public:
+    const id: i32 = 7,
+    name: str, at: Pt = Pt{x: 1, y: 2}, nums: [2]i32 = [1, 2],
+    tag: Tag, next: ?Card = nullptr, marks: []i32 = zero,
+    const fn show(self) { println("{} {} {} {} {} {} {}", self.secret, self.id, self.name, self.at, self.nums, self.tag.n, self.marks); }
+    fn hide(self) { self.secret = 2; }
+}
+class Shape { public: name: str = "shape", copies: i32 = 0, clone(from) { self.copies = from.copies + 1; println("shape from {}", from.name); } }
+class Round : Shape { public: r: i32 = 1 }
+class Ball : Round {
+public:
+    air: []i32 = zero,
+    clone(old) {
+        println("ball {} {}", self.copies, self.air.len);                  // Shape's ran before, and the fields are there
+        let a = alloc(i32, old.air.len);
+        for i in 0..a.len { a[i] = old.air[i]; }
+        self.air = a;
+    }
+}
+class File {
+public:
+    handle: i32,
+    clone(from) { self.handle = from.handle + 100; }
+    ~File() { println("(closing {})", self.handle); }
+}
+class Disc like Round { public: name: str = "disc", copies: i32 = 50, r: i32 = 9 }
+class Mine { public: n: i32 = 1, fn clone(self, n: i32) -> Mine { return new Mine{n: n}; } }
+class Tree {
+public:
+    n: i32, kid: ?Tree = nullptr,
+    clone(from) { let k = from.kid; if k != nullptr { self.kid = k.clone(); } }        // goes all the way down
+}
+class Words { public: clone: i32 = 3 }
+
+fn main() {
+    let a = new Card{name: "a", tag: new Tag{n: 1}, marks: alloc(i32, 2)};
+    a.hide();
+    let b = a.clone();
+    b.name = "b";
+    b.at.x = 50;
+    b.nums[0] = 60;
+    b.tag.n = 70;                                                          // shared
+    b.marks[1] = 80;                                                       // shared
+    a.show();
+    b.show();
+    println("{}", a == b);
+    let ro: const Card = a;
+    let c = ro.clone();                                                    // a new object, which may be changed
+    c.name = "c";
+    c.next = b;
+    println("{} {}", c.name, c.clone().next == b);
+
+    let ball: Shape = new Ball{name: "ball", air: alloc(i32, 3)};
+    let copy = ball.clone();
+    println("{} {}", copy, ball);
+    match copy { Ball(x) => { x.air[0] = 5; println("{}", x.air); } _ => { } }
+    match ball { Ball(x) => { println("{}", x.air); } _ => { } }
+    let disc: Round = new Disc{};
+    println("{}", disc.clone());
+
+    let f = new File{handle: 1};
+    f.clone();
+    let g = f.clone();
+    println("{} {}", f.handle, g.handle);
+    println("{}", new Mine{}.clone(5).n);
+    let t = new Tree{n: 1, kid: new Tree{n: 2, kid: new Tree{n: 3}}};
+    let u = t.clone();
+    let k = u.kid;
+    if k != nullptr { k.n = 20; let kk = k.kid; if kk != nullptr { println("{} {}", kk.n, kk != nullptr); } }
+    let old = t.kid;
+    if old != nullptr { println("{}", old.n); }
+    println("{}", new Words{}.clone);
+    println("-- end");
+}

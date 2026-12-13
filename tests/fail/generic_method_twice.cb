@@ -1,0 +1,5 @@
+// expect-error: `P` already has a method `f`
+struct P { }
+fn P.f<T>(self, x: T) { }
+fn P.f(self) { }
+fn main() { }

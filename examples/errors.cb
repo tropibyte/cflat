@@ -15,7 +15,7 @@ fn parse_u32(s: str) -> u32 ! ParseError {
 }
 
 // `try` passes an error up to the caller. Every possible exit is in the signature.
-fn sum_all(items: []str) -> u64 ! ParseError {
+fn sum_all(items: const []str) -> u64 ! ParseError {
     var total: u64 = 0;
     for s in items { total += try parse_u32(s); }
     return total;

@@ -1,0 +1,20 @@
+hello, Ann! 11
+Bob!
+abab xxxx
+literal made 7
+12 ff A 1.500 true [1, 2] {}
+Pt{x: 1, name: "p1"} E.Bad("q", 2)
+true
+true true
+start-1-2
+Pt{x: 1, name: "n1"} Pt{x: 1, name: "n1!"}
+["a", "b1", "b1"] a, b1, b1
+line 1
+ok 1
+E.Bad("3 is too big", 3)
+[ok 2] fallback 1
+x.y.z.
+ok!|ok|hi
+7 7
+388890 number 19999 of many
+300 0123456789

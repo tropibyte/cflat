@@ -1,0 +1,3 @@
+// expect-error: only a class, a slice or a pointer can be `const`, and i32 isn't one
+fn f(n: const i32) { }
+fn main() { }

@@ -1,0 +1,4 @@
+// expect-error: access denied: `number` is final in class `Account`, so its children can't change it
+class Account { public: final immutable number: str = "" }
+class Savings : Account { public fn rename(self) { self.number = "S-1"; } }
+fn main() { }

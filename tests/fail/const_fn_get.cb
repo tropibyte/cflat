@@ -1,0 +1,3 @@
+// expect-error: `f` is `const`, and the `get` of `size` isn't, so it may change the object
+class Page { n: i32 = 0, public: property size: i32 { get { self.n += 1; return self.n; } } const fn f(self) -> i32 { return self.size; } }
+fn main() { }

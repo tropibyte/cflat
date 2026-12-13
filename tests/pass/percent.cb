@@ -1,0 +1,4 @@
+// A `%` in a text is a character like any other, also where a function gets a stack check.
+fn deep(n: i32) -> i32 { println("%s %d %% {}%", n); if n == 0 { return 0; } return deep(n - 1); }
+fn big() { var xs: [20000]u8 = zero; xs[1] = 7; println("{} % 5 = {}", xs[1], xs[1] % 5); }
+fn main() { println("100%"); println("50%% off"); deep(1); big(); assert(7 % 4 == 3); }

@@ -1,0 +1,5 @@
+// expect-error: a Page is never a Other
+class Page { public n: i32 = 0 }
+class Other { }
+fn f(p: Page) { let o = p as ?Other; }
+fn main() { }

@@ -1,0 +1,4 @@
+// expect-error: type `A<i32>` contains itself by value
+struct A<T> { x: T, a: A<T> }
+fn f(a: *A<i32>) { }
+fn main() { }

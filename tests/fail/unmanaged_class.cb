@@ -1,0 +1,4 @@
+// expect-error: an `unmanaged` file can't have classes
+unmanaged;
+class Card { public: name: str }
+fn main() { }

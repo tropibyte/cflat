@@ -1,0 +1,7 @@
+128
+shape Square{looks: 5, at: Pt{x: 107, y: 2}, last: [18, 3], size: 3, hits: 9, other: nullptr}
+true false
+50 3
+207
+shape Tile{n: 4, marks: 2, spot: Pt{x: 107, y: 0}, two: [80, 40], other: nullptr, hits: 40}
+18 80

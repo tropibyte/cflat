@@ -1,0 +1,4 @@
+// expect-error: type mismatch: expected []const Page, found []Page
+class Page { }
+fn f(p: []Page) { let q: []const Page = p; }
+fn main() { }

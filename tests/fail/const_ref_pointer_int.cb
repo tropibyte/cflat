@@ -1,0 +1,4 @@
+// expect-error: can't cast i32 to *const Page
+class Page { }
+fn f() { let q = 1000 as *const Page; }
+fn main() { }

@@ -1,0 +1,4 @@
+// expect-error: `A` needs its types, as in `A<i32>`
+class A<T> { }
+class B : A { }
+fn main() { }

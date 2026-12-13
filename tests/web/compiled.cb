@@ -1,0 +1,51 @@
+// What compiled.html runs: cbc web tests/web/compiled.cb -o tests/web/compiled.js
+import page;
+import canvas;
+import host;
+class Item { public: name: str, n: i32 = 1, ~Item() { gone += 1; } }
+class Box<T> { data: []T = zero, public: fn put(self, x: T) { self.data = alloc(T, 1); self.data[0] = x; } fn get(self) -> T { return self.data[0]; } }
+var gone = 0;
+var clicks = 0;
+var ticks = 0;
+var frames = 0;
+var timer = 0;
+var seen: str = "";
+var kept: ?Item = nullptr;
+
+fn main() {
+    page.set_text("#state", "ready");
+    page.on("#b", "click", clicked);
+    page.on("#field", "keydown", key);
+    page.on("#c", "click", on_canvas);
+    timer = page.every(5.0, tick);
+    page.after(5.0, later);
+    page.every_frame(frame);
+    println("main {}", host.add(1, 2.5));
+}
+fn clicked() { clicks += 1; page.print_into("#out"); println("{} clicks on {}", clicks, page.target()); }
+fn key() { seen = format("{}{}", seen, page.key()); }
+fn tick() { ticks += 1; if ticks == 3 { page.cancel(timer); } }
+fn later() { seen = format("{}later ", seen); }
+fn frame() { frames += 1; canvas.use("#c"); canvas.clear(); canvas.color("#ff0000"); canvas.rect(10.0, 10.0, 50.0, 20.0); }
+fn on_canvas() { canvas.use("#c"); seen = format("{}{.0},{.0} ", seen, canvas.mouse_x(), canvas.mouse_y()); }
+pub fn state() -> str { return seen; }
+pub fn counts() -> const []i32 { let c = alloc(i32, 3); c[0] = clicks; c[1] = ticks; c[2] = frames; return c; }
+pub fn hello(name: str) -> str { let b = new Box<str>{}; b.put(name); return format("hello {}", b.get()); }
+pub fn sum(xs: const []f64) -> f64 { var t = 0.0; for x in xs { t += x; } return t; }
+pub fn double(xs: []i32) { for i, x in xs { xs[i] = x * 2; } }
+pub fn panics(i: usize) -> i32 { let a = [1, 2, 3]; return a[i]; }
+pub fn fails(n: i32) -> i32 ! str { if n > 2 { return err "too big"; } return n; }
+pub fn deep(n: i64) -> i64 { return deep(n + 1) + 1; }
+pub fn small(n: u8) -> u8 { return n; }
+pub fn big() -> u64 { return 18446744073709551615; }
+pub fn item() -> Item { return new Item{name: "tea"}; }
+pub fn ask_fail() { host.fail(); }
+pub fn ask_missing() { host.missing(); }
+pub fn lend() { let i = new Item{name: "lent", n: 7}; kept = i; host.store(i as rawptr); }
+pub fn drop() { kept = nullptr; }
+pub fn look() -> i32 { let i = host.fetch() as ?Item; if i != nullptr { return i.n; } return -1; }
+pub fn ended() -> i32 { return gone; }
+pub fn apply(f: fn(i32) -> i32, n: i32) -> i32 { return f(n); }
+fn triple(n: i32) -> i32 { return n * 3; }
+pub fn give() -> fn(i32) -> i32 { return triple; }
+pub fn nowhere() { page.set_text("#nowhere", "x"); }

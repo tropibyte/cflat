@@ -1,0 +1,4 @@
+// expect-error: access denied: `id` of a `Savings` can't be changed
+class Account { number: i32 = 0, public: final immutable property id = number; }
+class Savings : Account { public fn f(self) { self.id = 1; } }
+fn main() { }

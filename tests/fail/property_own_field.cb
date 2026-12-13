@@ -1,0 +1,4 @@
+// expect-error: is a field that `A` has itself, from `P`
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A : P { v: i32 = 1, property P.w = v; }
+fn main() { }

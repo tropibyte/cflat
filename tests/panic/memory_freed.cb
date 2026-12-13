@@ -1,0 +1,7 @@
+// expect-panic: this leads to memory that was freed
+fn main() {
+    let a = alloc(i32, 4);
+    let b = a[1..];
+    free(a);
+    println("{}", b[0]);
+}

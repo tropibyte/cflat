@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build web/cflat.js: the library as WebAssembly, inside the JavaScript that pages load.
+"""Build web/cflat.js: the library as WebAssembly, inside the JavaScript that pages load. The browser extension gets a copy.
 
     pip install ziglang
     python lib/web/build.py
@@ -7,12 +7,15 @@
 zig is used as a C++ compiler for WebAssembly here. It brings everything along, on Windows, macOS and Linux."""
 import base64
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LIB = os.path.dirname(HERE)
+sys.path.insert(0, os.path.dirname(LIB))
+from cflat.web import glue                     # noqa: E402
 OUT = os.path.join(os.path.dirname(LIB), 'web', 'cflat.js')
 
 EXPORTS = ['cflat_message', 'cflat_add_module', 'cflat_load', 'cflat_load_file', 'cflat_has', 'cflat_functions', 'cflat_call',
@@ -58,11 +61,11 @@ def main():
             *(f'-Wl,--export={e}' for e in EXPORTS), *objs, '-o', wasm)
         with open(wasm, 'rb') as f:
             binary = f.read()
-    with open(os.path.join(HERE, 'cflat.src.js'), encoding='utf-8') as f:
-        js = f.read()
+    js = glue('cflat.src.js')
     assert js.count('@WASM@') == 1
     with open(OUT, 'w', encoding='utf-8', newline='\n') as f:
         f.write(js.replace('@WASM@', base64.b64encode(binary).decode()))
+    shutil.copyfile(OUT, os.path.join(os.path.dirname(LIB), 'extension', 'cflat.js'))
     print(f"{OUT}: {os.path.getsize(OUT) // 1024} KB, of which {len(binary) // 1024} KB is WebAssembly before encoding")
 
 

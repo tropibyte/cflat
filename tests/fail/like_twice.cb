@@ -1,0 +1,4 @@
+// expect-error: `P` is there twice
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P, P { public: w: i32 = 1 }
+fn main() { }

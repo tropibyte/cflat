@@ -1,0 +1,5 @@
+// expect-panic: access denied: `Rhombus.angle` of a `Square` can't be changed
+class Rhombus { public: angle: f64 = 1.0, other: i32 = 0, virtual fn skew(self, a: f64) { self.angle = a; } }
+class Square like Rhombus { public: const angle: f64 = 90.0, other: i32 = 1, override fn skew(self, a: f64) { Rhombus.skew(self, a); } }
+fn main() { new_rhombus().skew(2.0); let s = new Square{}; s.skew(2.0); }
+fn new_rhombus() -> Rhombus { return new Rhombus{}; }

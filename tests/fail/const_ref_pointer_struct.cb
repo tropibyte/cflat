@@ -1,0 +1,5 @@
+// expect-error: can't cast *S to rawptr
+class Page { public n: i32 = 0 }
+struct S { n: i32, p: const Page }
+fn f(p: const Page) { var v = S{n: 1, p: p}; let q = (&v) as rawptr; }
+fn main() { }

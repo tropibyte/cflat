@@ -1,5 +1,5 @@
 // memory.cb: slices instead of pointer arithmetic, defer instead of goto-cleanup,
-// arrays that are values, and allocation that is always zeroed.
+// arrays that are values, and memory that starts as zeros and goes when nothing refers to it any more.
 fn fill_squares(out: []u64) {
     for i in 0..out.len { out[i] = (i * i) as u64; }
 }
@@ -23,10 +23,18 @@ fn reverse(xs: []u64) {
     }
 }
 
+fn first_squares(n: usize) -> []u64 {
+    let all = alloc(u64, 1000);
+    fill_squares(all);
+    return all[..n];                               // a part is enough to keep the memory
+}
+
 fn main() {
     let buf = alloc(u64, 10);
-    defer free(buf);                               // runs on every way out of main
+    defer free(buf);                               // not needed, but you can say when: it runs on every way out of main
     defer println("(freeing {} slots)", buf.len);  // defers run last-in, first-out
+    foreach (var q in first_squares(4)) { print("{} ", q); }
+    println("are squares");                        // and here the 1000 are gone already
 
     fill_squares(buf);
     println("squares: {}", buf);

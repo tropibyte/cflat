@@ -1,0 +1,4 @@
+// expect-error: this is a `const Page`, so `size` can't be changed through it
+class Page { n: i32 = 0, public property size: i32 { const get { return self.n; } set(s) { self.n = s; } } }
+fn f(p: const Page) { p.size = 3; }
+fn main() { }

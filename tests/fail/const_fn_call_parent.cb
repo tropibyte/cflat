@@ -1,0 +1,4 @@
+// expect-error: `g` is `const`, and `Page.g` isn't, so it may change the object
+class Page { public: virtual fn g(self) { } }
+class Leaf : Page { public const override fn g(self) { Page.g(self); } }
+fn main() { }

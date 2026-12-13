@@ -1,0 +1,5 @@
+// expect-error: expected A, found P
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { public: w: i32 = 1 }
+fn f(p: P) -> A { return p; }
+fn main() { }

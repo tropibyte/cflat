@@ -1,0 +1,3 @@
+// expect-error: a property isn't `const`
+class A { v: i32 = 1, property const w = v; }
+fn main() { }

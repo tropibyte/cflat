@@ -14,10 +14,13 @@ struct Trap {
 
 // What the machine keeps of an object, right before its fields, where no pointer of the program can reach.
 struct Object {
-    int64_t count, busy;                                        // references; its functions that are running
+    int64_t count;                                              // references
+    int32_t busy;                                               // its functions that are running
+    uint32_t bytes;                                             // of memory from alloc: its size, also after it has ended
     uint64_t next;                                              // in the queue of objects to finish
     uint32_t cls;
     bool ended, done;
+    uint64_t ticket[2];                                         // the numbers that stand for it as a rawptr: made from a `const` reference or not; 0 if there is none
 };
 
 // All the memory a program can reach, as blocks. A pointer is (tag, block number, offset): 8, 24 and 32 bits. Every use
@@ -46,7 +49,7 @@ public:
     }
     void set(uint64_t ptr, uint8_t* base, uint64_t size);       // give a block its bytes later
     void drop(uint64_t ptr);
-    void release(uint64_t ptr, Pos pos);                        // for free(): checks that ptr is what alloc returned
+    void release(uint64_t ptr, Pos pos, bool raw = false);      // for free(): checks that ptr is what alloc returned, or malloc
 
     // The real address of n bytes at ptr.
     uint8_t* at(uint64_t ptr, uint64_t n, Pos pos = Pos()) const
@@ -129,6 +132,11 @@ private:
     std::string out_;
     uint64_t ticks_ = 0, spent_ = 0;
     int depth_ = 0;
+    // What a script gives the host for an object is a number that no address can be, on any machine. See ticket_number().
+    struct Entry { uint64_t ref; int64_t pins; bool ro; };
+    std::unordered_map<uint64_t, Entry> tickets_;
+    bool is_kind(const Object* o, uint32_t cls) const;
+    void gone(uint64_t ref, Pos pos);                           // the last reference to an object is
     uint64_t waiting_ = 0, last_waiting_ = 0;                   // objects that ended because the one that held them did
     bool in_fields_ = false, draining_ = false;
 };

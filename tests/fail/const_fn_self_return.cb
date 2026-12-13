@@ -1,0 +1,3 @@
+// expect-error: type mismatch for the return value: expected Page, found const Page
+class Page { public const fn f(self) -> Page { return self; } }
+fn main() { }

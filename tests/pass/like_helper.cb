@@ -1,0 +1,18 @@
+pub struct Pt { x: i32, y: i32 }
+pub class Control {
+    immutable seen: i32 = 0,
+    uses: i32 = 0,
+    fn count(self) { self.uses += 1; }                      // private: whoever is like a Control has its uses, and not this name
+protected:
+    fn look(self) { self.seen += 1; self.count(); }
+public:
+    text: str = "control",
+    immutable at: Pt = Pt{x: 1, y: 2},
+    items: []i32 = zero,
+    friend mover;
+    virtual fn draw(self) { self.look(); println("[{}] {} {} {}", self.text, self.at, self.seen, self.uses); }
+    fn move_to(self, x: i32) { self.at.x = x; self.draw(); }
+    property right: i32 { get { return self.at.x + 10; } set(n) { self.at.x = n - 10; } }
+}
+pub fn mover(c: Control) { c.at.y += 1; }                   // a friend of Control, so of what a Control lets it change
+pub fn draw_all(cs: const []Control) { foreach (var c in cs) { c.draw(); } }

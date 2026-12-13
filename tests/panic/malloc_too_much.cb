@@ -1,0 +1,2 @@
+// expect-panic: out of memory
+fn main() { let p = malloc(0x7FFFFFFFFFFFFF00); free(p); }

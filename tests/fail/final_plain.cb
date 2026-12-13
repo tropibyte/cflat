@@ -1,0 +1,3 @@
+// expect-error: everyone who can use this may change it, so it can't be `final`
+class A { public: final x: i32 = 0 }
+fn main() { }

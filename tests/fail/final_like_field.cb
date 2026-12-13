@@ -1,0 +1,4 @@
+// expect-error: `Rhombus.skew` changes `angle`, and `Rhombus.angle` of a `Square` is final
+class Rhombus { public: angle: i32 = 1, virtual fn skew(self, a: i32) { self.angle = a; } }
+class Square like Rhombus { public: final immutable angle: i32 = 90 }
+fn main() { }

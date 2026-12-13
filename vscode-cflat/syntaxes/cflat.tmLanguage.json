@@ -29,7 +29,7 @@
           "end": "\"",
           "patterns": [
             { "include": "#escapes" },
-            { "name": "constant.other.placeholder.cflat", "match": "\\{(x|c|\\.\\d+)?\\}" }
+            { "name": "constant.other.placeholder.cflat", "match": "\\{(x|c|s|\\.\\d+)?\\}" }
           ]
         },
         { "name": "string.quoted.single.cflat", "match": "'(\\\\(x[0-9a-fA-F]{2}|[ntr0\\\\'\"])|[^'\\\\])'" }
@@ -64,7 +64,7 @@
         { "name": "keyword.control.cflat", "match": "\\b(if|else|while|until|do|loop|for|foreach|in|match|return|break|continue|defer|try|catch|err)\\b" },
         { "name": "storage.type.cflat", "match": "\\b(fn|let|var|const|struct|enum)\\b" },
         { "name": "storage.modifier.cflat", "match": "\\b(pub|extern|import)\\b" },
-        { "name": "storage.modifier.cflat", "match": "\\b(public|protected|private)\\b(?=\\s*(:|\\w))|\\b(immutable|friend|virtual|override)\\b(?=\\s+\\w)|\\bmutable\\b(?=\\s*\\()" },
+        { "name": "storage.modifier.cflat", "match": "\\b(public|protected|private)\\b(?=\\s*(:|\\w))|\\b(immutable|final|friend|virtual|override|property|like)\\b(?=\\s+\\w)|\\bget\\b(?=\\s*\\{)|\\bclone\\b(?=\\s*\\(\\w+\\)\\s*\\{)|\\bset\\b(?=\\s*\\(\\w+\\)\\s*\\{)|\\bmutable\\b(?=\\s*\\(|\\s+\\w)|\\bunmanaged\\b(?=\\s*;|\\s+alloc\\b)" },
         { "name": "keyword.operator.new.cflat", "match": "\\bnew\\b(?=\\s+[A-Za-z_])" },
         { "name": "keyword.operator.word.cflat", "match": "\\bas\\b" },
         { "name": "constant.language.cflat", "match": "\\b(true|false|zero|nullptr)\\b" },
@@ -73,13 +73,13 @@
     },
     "types": {
       "patterns": [
-        { "name": "support.type.primitive.cflat", "match": "\\b(int|long|i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|str|void)\\b" },
+        { "name": "support.type.primitive.cflat", "match": "\\b(int|long|i8|i16|i32|i64|isize|u8|u16|u32|u64|usize|f32|f64|bool|str|void|rawptr)\\b" },
         { "name": "entity.name.type.cflat", "match": "\\b[A-Z]\\w*\\b" }
       ]
     },
     "builtins": {
       "name": "support.function.builtin.cflat",
-      "match": "\\b(print|println|panic|assert|alloc|free|sizeof)(?=\\s*\\()"
+      "match": "\\b(print|println|format|panic|assert|alloc|malloc|free|sizeof|reinterpret|pin|unpin)(?=\\s*\\()"
     },
     "calls": {
       "name": "entity.name.function.call.cflat",

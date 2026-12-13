@@ -1,0 +1,102 @@
+// SPEC K-21 to K-24: memory from `alloc` is counted, and goes when nothing refers to it any more.
+class Tag { public: name: str, ~Tag() { println("({} is gone)", self.name); } }
+struct Box { tags: []?Tag, n: i32 }
+enum Maybe { Nothing, Some(tags: []?Tag) }
+class Holder { public: tags: []?Tag, ~Holder() { println("(holder goes)"); } }
+struct Tree { id: i32, kids: []Tree }
+
+fn tags(a: str, b: str) -> []?Tag {
+    let s = alloc(?Tag, 2);
+    s[0] = new Tag{name: a};
+    s[1] = new Tag{name: b};
+    return s;
+}
+fn failing(fail: bool) -> []?Tag ! i32 {
+    let s = tags("f0", "f1");
+    if fail { return err 5; }
+    return s;
+}
+fn passing(fail: bool) -> i32 ! i32 {
+    let s = try failing(fail);
+    return s.len as i32;
+}
+fn name(t: ?Tag) -> str { if t != nullptr { return t.name; } return "-"; }
+
+var shared: []?Tag = zero;
+var nums: []i32 = zero;
+fn replace() -> usize { shared = tags("new0", "new1"); return 0; }
+fn renew(n: i32) -> i32 { nums = alloc(i32, 3); nums[0] = n; return n; }
+fn two(a: str, b: i32) { println("{} {}", a, b); }
+fn sum(xs: []i32) -> i32 { var s = 0; for x in xs { s += x; } return s; }
+
+fn main() {
+    { let s = tags("a", "b"); println("have {}", s.len); }
+    println("-- a view keeps all of it");
+    { var v = tags("c", "d")[1..]; println("{}", name(v[0])); v = zero; println("after"); }
+    println("-- copies");
+    {
+        var x = tags("e", "f");
+        let y = x;
+        x = zero;
+        println("{} still there", name(y[0]));
+    }
+    println("-- in a struct, an enum, an array, an object");
+    {
+        let b = Box{tags: tags("g", "h"), n: 1};
+        var c = b;
+        c.n = 2;
+        let m = Maybe.Some(b.tags);
+        match m { Some(t) => { println("{}", name(t[1])); } Nothing => { } }
+        let list = [c.tags[..1], tags("i", "j")];
+        println("{} {}", name(list[0][0]), name(list[1][1]));
+        let h = new Holder{tags: b.tags};
+        println("{}", name(h.tags[0]));
+    }
+    println("-- error unions");
+    println("{}", passing(false) catch -1);
+    println("{}", passing(true) catch -1);
+    println("-- a temporary lasts until its statement is done");
+    println("{} {}", name(tags("k", "l")[0]), tags("m", "n").len);
+    let _ = tags("o", "p");
+    println("-- replaced while it is being used");
+    shared = tags("old0", "old1");
+    println("{}", name(shared[replace()]));
+    for t in shared { println("loop {}", name(t)); shared = zero; }
+    println("loop done {}", shared.len);
+    nums = alloc(i32, 3);
+    nums[0] = 7;
+    nums[1] = renew(9);                         // goes into the memory there was before
+    println("{}", nums);
+    two("sum", sum(nums) + renew(4) + sum(nums));
+    nums[nums[0] as usize - 4] += renew(5);
+    println("{}", nums);
+    println("-- nested");
+    {
+        let t = alloc(Tree, 2);
+        t[0].kids = alloc(Tree, 3);
+        t[0].kids[2].id = 42;
+        let deep = t[0].kids[2..];
+        println("{} {}", deep[0].id, t[0].kids.len);
+    }
+    println("-- free ends it now, once");
+    {
+        let s = tags("q", "r");
+        let other = s[1..];
+        free(s);
+        println("{} {}", s, other);
+        free(s);
+        println("{}", s.len);
+    }
+    println("-- a long list of memory needs no stack");
+    {
+        var t: []Tree = zero;
+        for i in 0..300000 { let next = alloc(Tree, 1); next[0].id = i; next[0].kids = t; t = next; }
+        println("{}", t[0].id);
+    }
+    println("-- and a lot of it doesn't pile up");
+    var total: usize = 0;
+    for i in 0..200000 { let big = alloc(u8, 100000); big[i as usize % 100000] = 1; total += big.len; }
+    println("{}", total);
+    shared = tags("last0", "last1");            // globals let go after main
+    println("end");
+}

@@ -1,0 +1,3 @@
+// expect-error: `clone(from)` takes no other words
+class A { public clone(a) { } }
+fn main() { }

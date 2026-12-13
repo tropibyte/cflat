@@ -1,0 +1,2 @@
+// expect-error: can't assign to `x`; it's immutable
+fn main() { let xs = [1, 2]; foreach (var x in xs) { x = 3; } }

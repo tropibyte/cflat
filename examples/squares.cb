@@ -1,0 +1,57 @@
+// A Square is a Rectangle and a Rhombus, without having the fields of either: it answers for them.
+
+class Shape {
+public:
+    name: str,
+    virtual fn area(self) -> f64;
+}
+
+class Rectangle : Shape {
+public:
+    w: f64,
+    h: f64,
+    override fn area(self) -> f64 { return self.w * self.h; }
+    fn grow(self, by: f64) { self.w += by; self.h += by; }
+}
+
+class Rhombus : Shape {
+public:
+    side: f64,
+    angle: f64,
+    override fn area(self) -> f64 { return self.side * self.side; }     // if it isn't tipped
+    virtual fn skew(self, angle: f64) { self.angle = angle; }
+}
+
+class Square : Shape like Rectangle, Rhombus {
+    const angle: f64 = 90.0,
+public:
+    side: f64,                                          // a Rhombus has a `side` too, so this answers for it
+    property Rectangle.w = side;
+    property Rectangle.h = side;
+    property immutable Rhombus.angle = angle;           // to be read, and never changed
+    property diagonal: f64 {                            // of the Square itself, worked out each time
+        get { return self.side * 1.41421356; }
+        set(d) { self.side = d / 1.41421356; }
+    }
+    override fn area(self) -> f64 { return Rectangle.area(self); }      // both bring one, so it has to say
+    override fn skew(self, angle: f64) { println("  {} stays as it is", self.name); }
+}
+
+fn stretch(r: Rectangle) {
+    r.w = 5.0;                                          // a Square's `side`
+    println("  w {} h {} area {}", r.w, r.h, r.area());
+}
+
+fn main() {
+    println("stretching a rectangle and a square:");
+    stretch(new Rectangle{name: "door", w: 1.0, h: 2.0});
+    let tile = new Square{name: "tile", side: 2.0};
+    stretch(tile);
+    tile.grow(1.0);                                     // Rectangle's function, on a Square
+    println("grown by 1 on both sides: {}", tile);      // so it has grown by 2
+
+    tile.diagonal = 14.1421356;
+    println("side {.1}, diagonal {.1}", tile.side, tile.diagonal);
+    tile.skew(35.0);
+    println("angle {}", (tile as Rhombus).angle);
+}

@@ -54,6 +54,8 @@ struct cflat : Host, Loader {
     std::string message, shown, tree;
     std::vector<uint64_t> lent;                        // the host's own memory: gone after the call
     struct Text { uint64_t block; std::unique_ptr<std::string> bytes; };
+    struct Result { const Type* ty; std::vector<uint8_t> bytes; };
+    std::vector<Result> results;                       // slices that calls returned: the host may look at them until the next call
     std::vector<Text> texts;                           // copies of the host's texts: kept while the script points to them
     size_t sweep_at = 256;                             // look for texts that nobody wants when there are this many
     int depth = 0;                                     // of calls into the script
@@ -112,6 +114,7 @@ struct cflat : Host, Loader {
     void forget_all()                                  // when the script goes, its memory does
     {
         lent.clear();
+        results.clear();
         texts.clear();
         sweep_at = 256;
     }
@@ -189,6 +192,7 @@ struct cflat : Host, Loader {
             if (v.kind != CFLAT_TEXT) return wrong;
             put(p, lend_copy(v.data, v.len));
             put<uint64_t>(p + 8, v.len);
+            put<uint64_t>(p + 16, 0);
             return "";
         case T::Slice: {
             uint64_t size = script->unit.layouts.size(t->elem);
@@ -197,6 +201,7 @@ struct cflat : Host, Loader {
             if (v.len > UINT32_MAX) return "a slice that is too long";
             put(p, v.len ? lend(v.data, v.len * size) : 0);
             put<uint64_t>(p + 8, v.len);
+            put<uint64_t>(p + 16, 0);                  // nobody counts the host's memory
             return "";
         }
         case T::Ptr:
@@ -213,7 +218,7 @@ struct cflat : Host, Loader {
             if (v.kind != CFLAT_FUNCTION) return wrong;
             if (!v.n.u) return cat("no function, which a ", t->str(), " can't be: ?", t->str(), " can");
             if (v.n.u && (v.size != serial || v.n.u > script->unit.fns.size())) return "a function of another script";
-            if (v.n.u && script->unit.fns[size_t(v.n.u) - 1].type != t)
+            if (v.n.u && (!script->unit.fns[size_t(v.n.u) - 1].type || script->unit.fns[size_t(v.n.u) - 1].type->bare != t->bare))
                 return cat("a ", script->unit.fns[size_t(v.n.u) - 1].type ? script->unit.fns[size_t(v.n.u) - 1].type->str() : "broken value", ", not a ", t->str());
             put(p, v.n.u);
             return "";
@@ -295,13 +300,13 @@ struct cflat : Host, Loader {
         if (!script) return nullptr;
         auto in = [&](const Module* m, const std::string& n) -> Decl* {
             auto it = m->scope.find(n);
-            if (it != m->scope.end()) return it->second->kind == Decl::Fn ? it->second : nullptr;
+            if (it != m->scope.end()) return it->second->kind == Decl::Fn && it->second->tparams.empty() ? it->second : nullptr;
             size_t dot = n.find('.');
             if (dot == std::string::npos) return nullptr;
             it = m->scope.find(n.substr(0, dot));
             if (it == m->scope.end()) return nullptr;
             auto q = it->second->methods.find(n.substr(dot + 1));
-            return q == it->second->methods.end() || !q->second->body ? nullptr : q->second;
+            return q == it->second->methods.end() || !q->second->body || !q->second->tparams.empty() ? nullptr : q->second;
         };
         if (Decl* d = in(script->program.entry, name)) return d;
         size_t dot = name.find('.');
@@ -318,7 +323,12 @@ struct cflat : Host, Loader {
             explicit Depth(int& x) : d(x) { d++; }
             ~Depth() { d--; }
         };
-        if (depth == 0) forget();
+        if (depth == 0) {
+            std::vector<Result> old = std::move(results);
+            results.clear();
+            for (auto& r : old) script->machine->let_go(r.ty, r.bytes.data());
+            forget();
+        }
         Depth deeper(depth);
         Machine& m = *script->machine;
         m.limit = limit;
@@ -331,7 +341,11 @@ struct cflat : Host, Loader {
     cflat_status finish(const Type* t, uint8_t* at, cflat_value* result)
     {
         cflat_status s = show_result(t, at, result);
-        if (t->counted()) script->machine->let_go(t, at);      // the host has got it as text
+        if (!t->counted()) return s;
+        if (t->is_view() || (t->is(T::Result) && t->elem->is_view() && s == CFLAT_OK))
+            results.push_back(Result{t, std::vector<uint8_t>(at, at + script->unit.layouts.size(t))});
+        else
+            script->machine->let_go(t, at);            // the host has got it as text
         return s;
     }
     cflat_status show_result(const Type* t, uint8_t* at, cflat_value* result)
@@ -454,7 +468,7 @@ const char* cflat_functions(cflat* cf, const char* module)
     for (auto& m : cf->script->program.modules) {
         if (module ? m->name != module : m.get() != cf->script->program.entry) continue;
         for (auto& d : m->items) {
-            if (d->kind != Decl::Fn || !d->pub || d->has_recv) continue;
+            if (d->kind != Decl::Fn || !d->pub || d->has_recv || d->origin) continue;
             cf->tree += "fn " + d->name + "(";
             for (size_t i = 0; i < d->rfields.size(); i++) cf->tree += (i ? ", " : "") + d->rfields[i].name + ": " + d->rfields[i].ty->str();
             cf->tree += d->rret->is(T::Void) ? ")\n" : ") -> " + d->rret->str() + "\n";
@@ -519,14 +533,15 @@ cflat_status cflat_main(cflat* cf, int argc, const char* const* argv, int* exit_
         cflat_value v = {};
         uint8_t* at = cf->run(cf->script->unit.fn_index.at(f), [&](uint8_t* frame) {
             if (f->rfields.empty()) return;
-            std::string list(size_t(argc) * 16, '\0');
+            std::string list(size_t(argc) * 24, '\0');
             for (int i = 0; i < argc; i++) {
                 size_t len = std::strlen(argv[i]);
-                put(reinterpret_cast<uint8_t*>(&list[size_t(i) * 16]), cf->lend_copy(argv[i], len));
-                put<uint64_t>(reinterpret_cast<uint8_t*>(&list[size_t(i) * 16 + 8]), len);
+                put(reinterpret_cast<uint8_t*>(&list[size_t(i) * 24]), cf->lend_copy(argv[i], len));
+                put<uint64_t>(reinterpret_cast<uint8_t*>(&list[size_t(i) * 24 + 8]), len);
             }
             put(frame, argc ? cf->lend_copy(list.data(), list.size()) : 0);
             put<uint64_t>(frame + 8, uint64_t(argc));
+            put<uint64_t>(frame + 16, 0);
         });
         cflat_status s = cf->finish(f->rret, at, &v);
         cf->script->machine->let_go_globals();

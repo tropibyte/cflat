@@ -1,0 +1,4 @@
+// expect-error: `P.go` changes `w`
+class P { public: w: i32 = 1, fn go(self) { self.w = 2; } }
+class A like P { public: const w: i32 = 2 }
+fn main() { }

@@ -1,0 +1,37 @@
+-- what is it?
+1 no 1 
+1
+true true
+false true
+true
+(part 9 is gone)
+-- a loan
+button 1 2
+part 1
+part 2
+no part
+true
+true false false
+true
+true
+(part 5 is gone)
+true
+true
+-- pinned
+waiting
+job 6
+job is done
+(part 6 is gone)
+true
+true
+(part 7 is gone)
+true
+-- plain memory
+Pt{x: 10, y: 2} true
+3f800000
+true
+Pt{x: 10, y: 2}
+-- end
+(part 1 is gone)
+(part 2 is gone)
+(part 3 is gone)

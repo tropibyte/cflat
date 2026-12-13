@@ -1,0 +1,3 @@
+// expect-error: class `A` has two `clone(from)`
+class A { clone(a) { } clone(b) { } }
+fn main() { }

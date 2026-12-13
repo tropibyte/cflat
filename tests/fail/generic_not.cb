@@ -1,0 +1,3 @@
+// expect-error: `P` takes no types
+struct P { a: i32 }
+fn main() { let p: P<i32> = zero; }

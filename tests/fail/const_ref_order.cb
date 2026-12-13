@@ -1,0 +1,4 @@
+// expect-error: `const` goes after the `?`
+class Page { }
+fn f(p: const ?Page) { }
+fn main() { }

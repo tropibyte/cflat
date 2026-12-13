@@ -1,0 +1,4 @@
+// expect-panic: a File can't be cloned: File has a destructor and no clone(from)
+class Base { }
+class File : Base { ~File() { } }
+fn main() { let b: Base = new File{}; b.clone(); }

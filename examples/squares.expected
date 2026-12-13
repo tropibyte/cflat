@@ -1,0 +1,7 @@
+stretching a rectangle and a square:
+  w 5.0 h 2.0 area 10.0
+  w 5.0 h 5.0 area 25.0
+grown by 1 on both sides: Square{name: "tile", angle: 90.0, side: 7.0}
+side 10.0, diagonal 14.1
+  tile stays as it is
+angle 90.0

@@ -3,6 +3,6 @@ struct Node { value: i32 }
 fn add(a: i32, b: i32) -> i32 { return a + b; }
 fn main() {
     println("{}", add(
-        (0 as *Node).value,         // E-16: the first argument traps first
-        (0 as *Node).value));
+        reinterpret(*Node, 0).value,         // E-16: the first argument traps first
+        reinterpret(*Node, 0).value));
 }

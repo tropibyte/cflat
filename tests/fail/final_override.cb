@@ -1,0 +1,5 @@
+// expect-error: `fee` is final in `Savings`, so `Kids` can't replace it
+class Account { public virtual fn fee(self) -> i64 { return 5; } }
+class Savings : Account { public final override fn fee(self) -> i64 { return 0; } }
+class Kids : Savings { override fn fee(self) -> i64 { return 1; } }
+fn main() { }

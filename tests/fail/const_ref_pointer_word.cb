@@ -1,0 +1,4 @@
+// expect-error: can't cast *const Page to usize
+class Page { }
+fn f(p: const Page) { var v = p; let q = (&v) as usize; }
+fn main() { }

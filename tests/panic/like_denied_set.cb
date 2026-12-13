@@ -1,0 +1,6 @@
+// expect-panic: access denied: `Rhombus.angle` of a `Gem` can't be changed
+class Rhombus { public: angle: f64 = 1.0, other: i32 = 0, virtual fn skew(self, a: f64) { self.angle = a; } }
+class Gem like Rhombus { public: other: i32 = 1, property Rhombus.angle { get { return 45.0; } } override fn skew(self, a: f64) { } }
+class Fan like Rhombus { public: half: f64 = 4.0, other: i32 = 1, property Rhombus.angle { get { return self.half * 2.0; } set(a) { self.half = a / 2.0; } } }
+fn turn(r: Rhombus) { r.angle += 1.0; println("{}", r.angle); }
+fn main() { turn(new Rhombus{}); turn(new Fan{}); turn(new Gem{}); }

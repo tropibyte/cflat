@@ -1,0 +1,3 @@
+// expect-error: already has a function `v`
+class A { fn v(self) { } property v: i32 { get { return 1; } } }
+fn main() { }

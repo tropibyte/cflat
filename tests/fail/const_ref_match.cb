@@ -1,0 +1,5 @@
+// expect-error: this is a `const Leaf`, so `Leaf.n` can't be changed through it
+class Page { }
+class Leaf : Page { public n: i32 = 0 }
+fn f(p: const Page) { match p { Leaf(x) => { x.n = 1; } _ => { } } }
+fn main() { }

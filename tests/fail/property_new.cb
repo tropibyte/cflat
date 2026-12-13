@@ -1,0 +1,3 @@
+// expect-error: class `A` has no field `v`
+class A { public: property v: i32 { get { return 1; } } }
+fn main() { let a = new A{v: 3}; println("{}", a.v); }

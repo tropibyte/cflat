@@ -1,0 +1,4 @@
+// expect-panic: access denied
+class Rhombus { public: angle: i32 = 1, fn other(self, r: Rhombus) { r.angle = 2; } }
+class Square like Rhombus { public: final immutable angle: i32 = 90 }
+fn main() { let r = new Rhombus{}; r.other(r); println("{}", r.angle); r.other(new Square{}); }

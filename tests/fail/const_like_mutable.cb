@@ -1,0 +1,4 @@
+// expect-error: `Box.look` is `const` and changes `looks`, and `Box.looks` of a `Crate` isn't `mutable`
+class Box { public: mutable looks: i32 = 1, const fn look(self) { self.looks += 1; } }
+class Crate like Box { public: looks: i32 = 0 }
+fn main() { }

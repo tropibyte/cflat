@@ -1,0 +1,4 @@
+// expect-error: `>` doesn't apply to S
+fn most<T>(a: T, b: T) -> T { if a > b { return a; } return b; }
+struct S { }
+fn main() { most(S{}, S{}); }

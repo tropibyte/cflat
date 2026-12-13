@@ -1,0 +1,2 @@
+// expect-error: C♭ has no `delete`
+fn main() { let m = alloc(i32, 3); delete[] m; }

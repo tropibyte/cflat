@@ -7,7 +7,7 @@ Reading it needs only these rules:
   does so with `pos` as its place.
 - Every type is concrete. An untyped literal has become an IntLit or FloatLit of the type its context asked for.
 - `defer` is a statement like any other. Whoever runs the tree runs the deferred statements on the way out (SPEC D-1).
-- A value of a class type is a counted reference. Whoever runs the tree keeps the count: every variable, field, element and
+- A value of a class type is a counted reference, and so is a slice, to the memory from `alloc` that it is a view of. Whoever runs the tree keeps the count: every variable, field, element and
   parameter that holds one counts, and so does a temporary until its statement is done (see K-9 to K-14 in SPEC.md).
 - A global's `value` is a constant: literals, constructors, casts and float arithmetic, with nothing left that can trap.
 """
@@ -123,6 +123,13 @@ class ObjField(Expr):
     fields = ('obj', 'name')
 
 
+class Answer(Expr):
+    """Where classes answer in different ways for a field of one that they are `like`. table: [(class, name of its field)] for every class
+    that obj can be of. With None for a name this traps: access denied, `what` can't be changed there.
+    Of type *T it points at that field. Of the type of obj it is obj, after that test; the names are '' then."""
+    fields = ('obj', 'what', 'table')
+
+
 class Deref(Expr):
     """What a pointer points at. Traps if the pointer is null."""
     fields = ('ptr',)
@@ -170,6 +177,18 @@ class Known(Expr):
 class Cast(Expr):
     """`value as ty` (SPEC V-6, V-7). From float to integer it can trap, and from a ?*T that is nullptr to a *T it does. Casting to the same type is allowed."""
     fields = ('value',)
+
+
+class AsObject(Expr):
+    """`value as ?Name`: the object if it is one of class decl, and otherwise nullptr. value is a reference, or a rawptr that may be a
+    ticket (see Ticket). A ticket that was made from a `const` reference is only good for a `?const Name`."""
+    fields = ('value', 'decl')
+
+
+class Ticket(Expr):
+    """`object as rawptr`, or pin(object): a number that stands for the object, and for how it was known: `const` or not. It is the same
+    each time. Only a pin keeps the object, until Unpin."""
+    fields = ('obj', 'pin')
 
 
 class Unary(Expr):
@@ -222,6 +241,11 @@ class Print(Expr):
     fields = ('parts',)
 
 
+class Format(Expr):
+    """The text that Print would write, in counted memory of its own, with a zero byte after it."""
+    fields = ('parts',)
+
+
 class Panic(Expr):
     fields = ('parts',)                     # as in Print
 
@@ -235,16 +259,28 @@ class Assert(Expr):
 
 
 class Alloc(Expr):
-    fields = ('elem', 'count')              # elem: a type
+    fields = ('elem', 'count', 'managed')   # elem: a type.  managed: the memory is counted
+
+
+class Malloc(Expr):
+    """malloc(count): so many bytes, all zero, that nobody counts, as a rawptr."""
+    fields = ('count',)
 
 
 class Free(Expr):
+    """slice: or a rawptr. That is a ticket for an object, which ends; the start of counted memory, which does too; or memory from malloc
+    or from C."""
     fields = ('slice',)
 
 
 class End(Expr):
     """free(object): it ends now, for everyone."""
     fields = ('obj',)
+
+
+class Unpin(Expr):
+    """unpin(ticket): traps if it isn't pinned."""
+    fields = ('ticket',)
 
 
 # ---- statements ----
@@ -335,13 +371,16 @@ class Function:
 
 
 class Program:
-    """modules: name -> Module, with its declarations in `items`.  setup: the globals (with `rty` and `value`) and the
+    """modules: name -> Module, with its declarations in `items`.  roots: the virtual functions by number, each as its first version.  setup: the globals (with `rty` and `value`) and the
     extern functions, each global after the ones it uses.  functions: every Function.  main: the entry declaration.
 
     The checker leaves these on the declarations:
     struct: rfields [(name, type)].  enum: rvariants [(name, [(field, type)])], unit_only.
     function: rparams [(name, type)], rret, self_kind (None, 'val' or 'ptr').
+    class: rfields, kinds (the classes it answers as, itself included), heirs (those that answer as it), slots (the number of a virtual
+    function -> the version its objects have, or None where nothing calls one).
     """
 
-    def __init__(self, modules, setup, functions, main):
-        self.modules, self.setup, self.functions, self.main = modules, setup, functions, main
+    def __init__(self, modules, setup, functions, main, roots, makes_texts):
+        self.makes_texts = makes_texts                       # is there a Format in it?
+        self.modules, self.setup, self.functions, self.main, self.roots = modules, setup, functions, main, roots

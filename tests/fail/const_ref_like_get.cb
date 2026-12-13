@@ -1,0 +1,5 @@
+// expect-error: `show` reads `w` of a `const Box`, and the `get` for `Box.w` in `Crate` isn't `const`
+class Box { public: w: i32 = 1 }
+class Crate like Box { n: i32 = 0, public: property Box.w { get { self.n += 1; return self.n; } } }
+fn show(b: const Box) -> i32 { return b.w; }
+fn main() { }

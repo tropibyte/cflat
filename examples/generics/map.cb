@@ -1,0 +1,43 @@
+// Finds a value by its key. It has to be told how to make a number of a key, and when two are the same.
+
+struct Entry<K, V> { key: K, value: V, used: bool }
+pub enum Found<V> { Value(value: V), Nothing }
+
+pub class Map<K, V> {
+    const hash: fn(K) -> u64,
+    const same: fn(K, K) -> bool,
+    entries: []Entry<K, V> = zero,          // always with free places, so that a search ends
+public:
+    immutable len: usize = 0,
+
+    fn new_map(hash: fn(K) -> u64, same: fn(K, K) -> bool) -> Map<K, V> { return new Map<K, V>{hash: hash, same: same}; }
+    private const fn place(self, key: K) -> usize {
+        var i = (self.hash(key) % self.entries.len as u64) as usize;
+        while self.entries[i].used && !self.same(self.entries[i].key, key) { i = (i + 1) % self.entries.len; }
+        return i;
+    }
+    fn set(self, key: K, value: V) {
+        if (self.len + 1) * 4 > self.entries.len * 3 {
+            let old = self.entries;
+            self.entries = alloc(Entry<K, V>, old.len * 2 + 8);
+            for e in old { if e.used { self.entries[self.place(e.key)] = e; } }
+        }
+        let i = self.place(key);
+        if !self.entries[i].used { self.len += 1; }
+        self.entries[i] = Entry<K, V>{key: key, value: value, used: true};
+    }
+    const fn get(self, key: K) -> Found<V> {
+        if self.len == 0 { return Found<V>.Nothing; }
+        let e = self.entries[self.place(key)];
+        if e.used { return Found<V>.Value(e.value); }
+        return Found<V>.Nothing;
+    }
+    const fn or(self, key: K, other: V) -> V {
+        match self.get(key) { Value(v) => { return v; } Nothing => { return other; } }
+    }
+    const fn each(self, f: fn(K, V)) { for e in self.entries { if e.used { f(e.key, e.value); } } }
+}
+
+pub fn hash_text(s: str) -> u64 { var h: u64 = 14695981039346656037; for b in s { h = (h ^ b) *% 1099511628211; } return h; }
+pub fn same_text(a: str, b: str) -> bool { return a == b; }
+pub fn text_map<V>() -> Map<str, V> { return Map<str, V>.new_map(hash_text, same_text); }

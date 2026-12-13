@@ -1,0 +1,3 @@
+// expect-panic: this Page has ended
+class Page { }
+fn main() { let p = new Page{}; free(p); p.clone(); }

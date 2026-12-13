@@ -1,0 +1,3 @@
+// expect-error: `self` of a class is just `self`
+class Page { public fn f(self: const Page) { } }
+fn main() { }

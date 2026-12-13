@@ -1,0 +1,3 @@
+// expect-error: a `const` field never changes, so it can't be `mutable` too
+class Page { const mutable n: i32 = 0 }
+fn main() { }

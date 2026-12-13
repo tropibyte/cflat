@@ -1,0 +1,2 @@
+// expect-error: pin takes an object, found i32
+fn main() { pin(5 as i32); }

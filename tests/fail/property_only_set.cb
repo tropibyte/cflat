@@ -1,0 +1,3 @@
+// expect-error: a property needs a `get`
+class A { property w: i32 { set(n) { } } }
+fn main() { }

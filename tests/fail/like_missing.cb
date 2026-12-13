@@ -1,0 +1,4 @@
+// expect-error: has nothing for `P.w`, which is a i32
+class P { public: w: i32 = 1, virtual fn set_w(self, n: i32) { self.w = n; } }
+class A like P { }
+fn main() { }

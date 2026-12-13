@@ -1,0 +1,2 @@
+// expect-error: the first argument must be a string literal
+fn main() { let f = "x"; let s = format(f); }

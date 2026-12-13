@@ -1,0 +1,3 @@
+// expect-error: `mutable` is for fields
+class Page { mutable fn f(self) { } }
+fn main() { }

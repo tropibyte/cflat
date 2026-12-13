@@ -1,0 +1,6 @@
+[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+Header{size: 65, kind: 2}
+[Header{size: 0, kind: 0}, Header{size: 0, kind: 7}]
+Header{size: 0, kind: 3}
+true true
+end

@@ -1,0 +1,4 @@
+// expect-error: `P` is not a class, so nothing can be like it
+struct P { w: i32 }
+class A like P { }
+fn main() { }

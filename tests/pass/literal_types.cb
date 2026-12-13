@@ -1,0 +1,17 @@
+// SPEC V-1: a number is an i32, unless its size needs more.
+fn main() {
+    let a = 2147483647;
+    let b = 2147483648;
+    let c = -2147483648;
+    let d = -2147483649;
+    let e = 9223372036854775808;
+    println("{} {} {}", sizeof(i32), a, (a as i64) + 1);
+    let small: i32 = a;                 // no `as`: a and c are i32
+    let low: i32 = c;
+    let big: i64 = b;                   // b and d are i64
+    let deep: i64 = d;
+    let huge: u64 = e;
+    println("{} {} {} {} {}", small, low, big, deep, huge);
+    println("{} {}", b + 1, d - 1);     // worked out as i64
+    for i in 2147483647..2147483649 { println("{}", i); }
+}
